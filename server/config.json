@@ -1,0 +1,16 @@
+{
+  "listeners": [{ "address": "0.0.0.0", "port": 8080, "https": false }],
+  "app": {
+    "threads_num": 2,
+    "client_max_body_size": "64K",
+    "log": { "log_level": "WARN" }
+  },
+  "db_clients": [{
+    "name": "default",
+    "rdbms": "sqlite3",
+    "filename": "data/exchange.sqlite",
+    "is_fast": false,
+    "number_of_connections": 1,
+    "timeout": 5.0
+  }]
+}

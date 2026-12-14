@@ -1,0 +1,97 @@
+# mydiary · 心屿日记
+
+心屿日记（SoulHarbor）是一款基于 C++20、Qt 6 Widgets 和 SQLite 的桌面日记应用，使用 Drogon 服务端提供联机交换。
+
+- 日记与心情日历，支持常用心情和自选 Emoji。
+- 可切换留白、单横线、方格和点阵纸张。
+- 支持按日期解封的时间胶囊。
+- 手账工作台支持便签、贴纸、图片、绘制和 PNG 导出。
+- 心灵交换屋支持好友邀请码、按心情匿名匹配、轮流投递日记、彩色便利贴和归档。
+
+## 项目结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `client/assets/` | 主题图片、界面和应用图标 |
+| `client/src/models/` | 日记数据模型 |
+| `client/src/database/` | 本地 SQLite 日记存储 |
+| `client/src/network/` | Qt Network 请求、访客会话和凭证存储 |
+| `client/src/views/` | 日记、手账、日历和交换屋界面 |
+| `server/src/controllers/` | 访客注册与交换日记接口 |
+| `server/src/middleware/` | Bearer Token 验证 |
+| `server/src/common/` | 服务端响应、限流和数据库访问工具 |
+| `server/tests/` | 联机接口集成测试 |
+| `scripts/` | Drogon 构建与安装脚本 |
+
+服务端的运行配置和 SQLite 建表脚本分别位于 `server/config.json` 和 `server/schema.sql`。
+
+## 构建
+
+需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6 的 Widgets、Sql、Network 和 QSQLITE 驱动。配置时需要让 CMake 找到本机的 Qt 6 安装。
+
+```sh
+cmake -S client -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+单配置生成器通常把可执行文件放在 `build/`，Visual Studio 等多配置生成器放在 `build/Release/`。可执行文件名为 `soulharbor`，在 Windows 上为 `soulharbor.exe`。
+
+日记数据默认存放在项目的 `soul-harbor/data/`，也可以通过 `SOUL_HARBOR_DATA` 环境变量指定其他本地目录。
+
+## 联机服务
+
+在 Linux 或 WSL 中，使用 C++20 编译器、CMake 3.21+、启用了 SQLite 的 Drogon 1.9.13+、SQLite 3.38+ 和 OpenSSL 开发库。可以用 [安装脚本](scripts/setup-drogon.sh) 在 Debian 或 Ubuntu WSL 中构建 Drogon。脚本默认安装到 E 盘的 `Dev/Drogon/install`。
+
+```sh
+bash scripts/setup-drogon.sh --install-deps
+```
+
+下面使用该安装目录。
+
+```sh
+cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=/mnt/e/Dev/Drogon/install
+cmake --build server/build --parallel
+./server/build/soulharbor-server server/build/config.json
+```
+
+默认监听 `0.0.0.0:8080`，交换数据存放在配置文件同目录的 `data/exchange.sqlite`。配置与 `schema.sql` 一起复制到构建目录。本机联调可通过 `http://127.0.0.1:8080` 连接。跨机器使用时，通过 HTTPS 反向代理接入，并将服务监听限制在代理可访问的网络范围。
+
+打开桌面端的「心灵交换屋」，在「服务器」填写地址。也可以在启动前设置 `SOUL_HARBOR_SERVER_URL`。远程地址使用 HTTPS，本机回环地址支持 HTTP。
+
+1. 点击「测试账号 A」，创建好友本并复制六位邀请码。
+2. 切换到「测试账号 B」，输入邀请码加入。A 先投递，B 收到后可以回信。双方都可以留下便利贴。
+3. 任一方合上本子后，双方仍能回看。匿名流程中，A 和 B 选择同一心情，依次点击匹配即可进入另一个交换本。
+
+两个访客身份保存在本机，并按服务器地址区分。Windows 使用 DPAPI 保存访客凭证，Linux 使用仅当前用户可读写的文件。邀请码有效期为 24 小时，未匹配的队列位置有效期为 15 分钟。
+
+### 接口测试
+
+构建后可运行下面的测试。它会在本机启动临时服务，使用单独的数据库验证双人联机流程。
+
+```sh
+python3 server/tests/test_exchange.py server/build/soulharbor-server
+```
+
+### API
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/api/v1/auth/guest` | 创建访客并返回 Bearer Token |
+| GET | `/api/v1/time` | 获取 UTC 毫秒时间戳 `utcMs` |
+| POST | `/api/v1/exchange/create` | 创建好友本，接受可选的 `operationId` |
+| POST | `/api/v1/exchange/join` | 用请求中的 `code` 加入好友本 |
+| GET | `/api/v1/exchange/books` | 列出当前访客参与的交换本 |
+| POST / GET / DELETE | `/api/v1/exchange/match` | 按 `mood` 排队、查看状态、取消等待 |
+| POST | `/api/v1/exchange/{id}/entries` | 投递 `body`，并推进回合 |
+| GET | `/api/v1/exchange/{id}/messages?after=0` | 读取日记和便利贴，下一页使用返回的 `cursor` |
+| POST | `/api/v1/exchange/notes` | 用 `bookId`、`body`、`color` 粘贴便利贴 |
+| POST | `/api/v1/exchange/{id}/archive` | 归档交换本 |
+
+交换接口需要 `Authorization: Bearer <token>`。日记和便利贴投递均带一个 32 位小写十六进制 `operationId`，重试时复用它以避免重复提交。颜色可用 `peach`、`sage`、`cream` 或 `lilac`。
+
+时间胶囊的正文和拆封日期保存在本地。点拆封时客户端只请求服务器 UTC 时间，并按上海时区判断是否到期。服务不可达时保留封存状态。这个功能校验的是应用内拆封时间，本地数据库的读取权限由操作系统管理。
+
+## 许可证
+
+本项目使用 [MIT License](LICENSE)。

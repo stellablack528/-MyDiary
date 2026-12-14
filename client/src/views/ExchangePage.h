@@ -1,0 +1,95 @@
+#pragma once
+
+#include "../network/ApiClient.h"
+#include <QHash>
+#include <QJsonArray>
+#include <QWidget>
+
+class QButtonGroup;
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPlainTextEdit;
+class QPushButton;
+class QScrollArea;
+class QShowEvent;
+class QVBoxLayout;
+
+class ExchangePage final : public QWidget {
+  Q_OBJECT
+public:
+  explicit ExchangePage(QWidget* parent = nullptr);
+
+protected:
+  void showEvent(QShowEvent* event) override;
+
+private:
+  struct Draft {
+    QString entry;
+    QString note;
+    int color = 0;
+    QJsonObject pendingEntry;
+    QJsonObject pendingNote;
+  };
+
+  using ResultHandler = std::function<void(const QJsonObject&)>;
+  void resetContext();
+  void refresh();
+  void loadBooks();
+  void checkMatch();
+  void pollMessages();
+  void applyMatch(const QJsonObject& data, bool open);
+  void selectBook(const QString& id);
+  void applyBook(const QJsonObject& book);
+  void addMessage(const QJsonObject& message);
+  void updateControls();
+  void chooseProfile(int profile);
+  void setFeedback(const QString& text);
+  void action(const QByteArray& method, const QString& suffix, const QJsonObject& data,
+              ResultHandler onSuccess);
+  void send(bool note);
+
+  ApiClient& m_api;
+  QButtonGroup* m_profiles = nullptr;
+  QPushButton* m_activate = nullptr;
+  QLabel* m_connection = nullptr;
+  QLabel* m_feedback = nullptr;
+  QListWidget* m_books = nullptr;
+  QPushButton* m_create = nullptr;
+  QLineEdit* m_code = nullptr;
+  QPushButton* m_join = nullptr;
+  QComboBox* m_mood = nullptr;
+  QPushButton* m_match = nullptr;
+  QLabel* m_bookTitle = nullptr;
+  QLabel* m_bookStatus = nullptr;
+  QPushButton* m_invite = nullptr;
+  QPushButton* m_archive = nullptr;
+  QScrollArea* m_letters = nullptr;
+  QVBoxLayout* m_feed = nullptr;
+  QLabel* m_empty = nullptr;
+  QPlainTextEdit* m_entry = nullptr;
+  QPushButton* m_sendEntry = nullptr;
+  QLineEdit* m_note = nullptr;
+  QComboBox* m_color = nullptr;
+  QPushButton* m_sendNote = nullptr;
+
+  QJsonArray m_bookList;
+  QJsonObject m_book;
+  QString m_bookId;
+  QString m_matchState;
+  QString m_matchBook;
+  int m_matchVersion = 0;
+  qint64 m_cursor = 0;
+  int m_context = 0;
+  int m_feedVersion = 0;
+  bool m_loadingBooks = false;
+  bool m_loadingFeed = false;
+  bool m_loadingMatch = false;
+  bool m_actionBusy = false;
+  bool m_linkOk = false;
+  QHash<QString, Draft> m_drafts;
+  QHash<QString, QString> m_createOperations;
+  QString m_draftKey;
+  Draft m_draft;
+};
