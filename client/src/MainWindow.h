@@ -9,6 +9,7 @@ class QButtonGroup;
 class QDateEdit;
 class QFrame;
 class QLabel;
+class QKeyEvent;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
@@ -18,12 +19,16 @@ class QVariantAnimation;
 class CalendarView;
 class HeroBanner;
 class ScrapbookView;
+class ExchangePage;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
   explicit MainWindow(QWidget* parent = nullptr);
   void runScreenshots(const QString& dir);
+
+protected:
+  void keyPressEvent(QKeyEvent* event) override;
 
 private slots:
   void refreshEntries();
@@ -67,7 +72,8 @@ private:
   QLabel* m_entriesHeading = nullptr;
   CalendarView* m_calendar = nullptr;
   QLineEdit* m_search = nullptr;
-  QPushButton* m_capsuleNav = nullptr;
+  QAbstractButton* m_capsuleNav = nullptr;
+  ExchangePage* m_exchangePage = nullptr;
   QComboBox* m_themePicker = nullptr;
   QVariantAnimation* m_pageAnim = nullptr;
   QWidget* m_animatingPage = nullptr;

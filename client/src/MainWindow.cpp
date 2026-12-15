@@ -2,6 +2,7 @@
 #include "Theme.h"
 #include "database/Database.h"
 #include "network/ApiClient.h"
+#include "platform/FormFactor.h"
 #include "views/CalendarView.h"
 #include "views/EditorDialog.h"
 #include "views/EnvelopeWidget.h"
@@ -32,6 +33,7 @@
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPropertyAnimation>
 #include <QLineEdit>
@@ -40,6 +42,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollArea>
+#include <QScroller>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -97,8 +101,9 @@ QListWidget* entryList() {
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setWindowTitle(QStringLiteral("心屿日记 SoulHarbor"));
-  resize(1180, 780);
-  setMinimumSize(860, 610);
+  const bool compact = FormFactor::compact();
+  resize(compact ? QSize(390, 844) : QSize(1180, 780));
+  setMinimumSize(compact ? QSize(320, 420) : QSize(860, 610));
 
   if (!Database::instance().open(Database::defaultDataDir()))
     QMessageBox::critical(this, QStringLiteral("打开失败"), Database::instance().lastError());
@@ -111,15 +116,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   buildExchangePage();
 
   auto* central = new QWidget;
-  central->setObjectName(QStringLiteral("central"));
-  auto* root = new QHBoxLayout(central);
+  central->setObjectName(compact ? QStringLiteral("mobileCentral") : QStringLiteral("central"));
+  auto* root = new QBoxLayout(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, central);
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(0);
 
   auto* content = new QWidget;
   auto* contentLayout = new QVBoxLayout(content);
-  contentLayout->setContentsMargins(40, 28, 40, 24);
-  contentLayout->setSpacing(19);
+  contentLayout->setContentsMargins(compact ? QMargins(14, 14, 14, 7) : QMargins(40, 28, 40, 24));
+  contentLayout->setSpacing(compact ? 11 : 19);
 
   auto* masthead = new QWidget;
   auto* mh = new QHBoxLayout(masthead);
@@ -129,7 +134,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   m_eyebrow = new QLabel;
   m_eyebrow->setObjectName(QStringLiteral("eyebrow"));
   m_pageTitle = new QLabel;
-  m_pageTitle->setObjectName(QStringLiteral("pageTitle"));
+  m_pageTitle->setObjectName(compact ? QStringLiteral("mobilePageTitle") : QStringLiteral("pageTitle"));
   titles->addWidget(m_eyebrow);
   titles->addWidget(m_pageTitle);
   mh->addLayout(titles);
@@ -137,7 +142,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   mh->setSpacing(10);
   m_themePicker = new QComboBox;
   m_themePicker->setAccessibleName(QStringLiteral("配色主题"));
-  m_themePicker->setMinimumWidth(132);
+  m_themePicker->setMinimumWidth(compact ? 108 : 132);
   m_themePicker->setIconSize(QSize(14, 14));
   for (const QString& key : Theme::themeKeys()) {
     const auto& pal = Theme::palettes().constFind(key).value();
@@ -153,8 +158,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   contentLayout->addWidget(masthead);
   contentLayout->addWidget(m_stack, 1);
 
-  root->addWidget(m_sidebar);
-  root->addWidget(content, 1);
+  if (compact) {
+    root->addWidget(content, 1);
+    root->addWidget(m_sidebar);
+    auto* status = statusBar();
+    status->setSizeGripEnabled(false);
+    status->hide();
+    connect(status, &QStatusBar::messageChanged, status, [status](const QString& message) {
+      status->setVisible(!message.isEmpty());
+    });
+  } else {
+    root->addWidget(m_sidebar);
+    root->addWidget(content, 1);
+  }
   setCentralWidget(central);
 
   updateThemeIcons();
@@ -164,6 +180,29 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 void MainWindow::buildSidebar() {
   m_sidebar = new QFrame;
+  if (FormFactor::compact()) {
+    m_sidebar->setObjectName(QStringLiteral("mobileNavigation"));
+    auto* row = new QHBoxLayout(m_sidebar);
+    row->setContentsMargins(8, 4, 8, 4);
+    row->setSpacing(4);
+    m_navGroup = new QButtonGroup(this);
+    const QStringList labels = {QStringLiteral("日记"), QStringLiteral("胶囊"),
+      QStringLiteral("手账"), QStringLiteral("交换")};
+    for (int id = 0; id < labels.size(); ++id) {
+      auto* button = new QToolButton;
+      button->setObjectName(QStringLiteral("mobileNav_%1").arg(id));
+      button->setCheckable(true);
+      button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+      button->setText(labels[id]);
+      button->setIconSize(QSize(20, 20));
+      button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      m_navGroup->addButton(button, id);
+      row->addWidget(button, 1);
+    }
+    m_capsuleNav = m_navGroup->button(1);
+    connect(m_navGroup, &QButtonGroup::idClicked, this, &MainWindow::switchPage);
+    return;
+  }
   m_sidebar->setObjectName(QStringLiteral("sidebar"));
   m_sidebar->setFixedWidth(208);
   auto* v = new QVBoxLayout(m_sidebar);
@@ -219,21 +258,24 @@ void MainWindow::buildSidebar() {
 }
 
 void MainWindow::buildJournalPage() {
+  const bool compact = FormFactor::compact();
   auto* page = new QWidget;
   auto* v = new QVBoxLayout(page);
   v->setContentsMargins(0, 0, 0, 0);
-  v->setSpacing(21);
+  v->setSpacing(compact ? 12 : 21);
 
   m_hero = new HeroBanner;
+  if (compact) m_hero->setMinimumHeight(148);
   auto* wl = new QHBoxLayout(m_hero);
-  wl->setContentsMargins(29, 18, 24, 18);
+  wl->setContentsMargins(compact ? QMargins(16, 10, 12, 10) : QMargins(29, 18, 24, 18));
   auto* copy = new QVBoxLayout;
   copy->setSpacing(7);
   copy->addStretch();
-  copy->addWidget(heading(QStringLiteral("今天，想写点什么？"), "heroTitle"));
+  copy->addWidget(heading(QStringLiteral("今天，想写点什么？"), compact ? "mobileHeroTitle" : "heroTitle"));
   copy->addWidget(mutedLabel(QStringLiteral("一句话，或者只留一个心情。")));
   copy->addSpacing(7);
   auto* todayWrite = new QPushButton(QStringLiteral("写今天的日记  ↗"));
+  todayWrite->setObjectName(QStringLiteral("todayWrite"));
   todayWrite->setProperty("role", "paper");
   connect(todayWrite, &QPushButton::clicked, this, [this] { writeEntry(Database::instance().today(), false); });
   copy->addWidget(todayWrite, 0, Qt::AlignLeft);
@@ -249,6 +291,26 @@ void MainWindow::buildJournalPage() {
   m_entriesHeading = heading(QStringLiteral("日记记录"));
   entriesTop->addWidget(m_entriesHeading);
   entriesTop->addStretch();
+  if (compact) {
+    auto* calendar = new QPushButton(QStringLiteral("日历"));
+    calendar->setObjectName(QStringLiteral("openMobileCalendar"));
+    connect(calendar, &QPushButton::clicked, this, [this] {
+      QDialog dialog(this);
+      dialog.setWindowTitle(QStringLiteral("心情日历"));
+      auto* body = new QVBoxLayout(&dialog);
+      m_calendar->setParent(&dialog);
+      body->addWidget(m_calendar, 0, Qt::AlignHCenter);
+      auto* close = new QPushButton(QStringLiteral("返回"));
+      body->addWidget(close, 0, Qt::AlignRight);
+      connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+      connect(m_calendar, &CalendarView::dateSelected, &dialog, &QDialog::accept);
+      m_calendar->show();
+      dialog.exec();
+      m_calendar->setParent(this);
+      m_calendar->hide();
+    });
+    entriesTop->addWidget(calendar);
+  }
   m_clearFilter = new QPushButton(QStringLiteral("查看全部"));
   m_clearFilter->setProperty("role", "link");
   m_clearFilter->hide();
@@ -267,7 +329,12 @@ void MainWindow::buildJournalPage() {
 
   m_journalList = entryList();
   m_journalList->setAccessibleName(QStringLiteral("日记记录"));
-  connect(m_journalList, &QListWidget::itemActivated, this, &MainWindow::onOpenJournalItem);
+  if (compact) {
+    connect(m_journalList, &QListWidget::itemClicked, this, &MainWindow::onOpenJournalItem);
+    QScroller::grabGesture(m_journalList->viewport(), QScroller::TouchGesture);
+  } else {
+    connect(m_journalList, &QListWidget::itemActivated, this, &MainWindow::onOpenJournalItem);
+  }
   entries->addWidget(m_journalList, 1);
 
   m_journalEmpty = panel();
@@ -292,15 +359,17 @@ void MainWindow::buildJournalPage() {
   entries->addWidget(m_journalEmpty);
   entries->addStretch();
   row->addLayout(entries, 1);
-  m_calendar = new CalendarView;
+  m_calendar = new CalendarView(compact ? this : nullptr);
   connect(m_calendar, &CalendarView::dateSelected, this, &MainWindow::onDateSelected);
-  row->addWidget(m_calendar, 0, Qt::AlignTop);
+  if (compact) m_calendar->hide();
+  else row->addWidget(m_calendar, 0, Qt::AlignTop);
   v->addLayout(row, 1);
 
   m_stack->addWidget(page);
 }
 
 void MainWindow::buildCapsulePage() {
+  const bool compact = FormFactor::compact();
   auto* page = new QWidget;
   auto* v = new QVBoxLayout(page);
   v->setContentsMargins(0, 0, 0, 0);
@@ -311,27 +380,41 @@ void MainWindow::buildCapsulePage() {
   info->setSpacing(6);
   info->addWidget(heading(QStringLiteral("寄给未来的自己")));
   info->addWidget(mutedLabel(QStringLiteral("选一个日子，把想说的话留到那天再读。")));
+  if (compact) {
+    auto* compose = new QPushButton(QStringLiteral("＋ 写一封信"));
+    compose->setProperty("role", "primary");
+    connect(compose, &QPushButton::clicked, this, &MainWindow::onWrite);
+    info->addWidget(compose, 0, Qt::AlignLeft);
+  }
   v->addWidget(intro);
   v->addWidget(heading(QStringLiteral("我的信件")));
   m_capsuleList = entryList();
   m_capsuleList->setAccessibleName(QStringLiteral("时间胶囊信件"));
-  connect(m_capsuleList, &QListWidget::itemActivated, this, &MainWindow::onOpenCapsuleItem);
+  if (compact) {
+    connect(m_capsuleList, &QListWidget::itemClicked, this, &MainWindow::onOpenCapsuleItem);
+    QScroller::grabGesture(m_capsuleList->viewport(), QScroller::TouchGesture);
+  } else {
+    connect(m_capsuleList, &QListWidget::itemActivated, this, &MainWindow::onOpenCapsuleItem);
+  }
   v->addWidget(m_capsuleList, 1);
   m_capsuleEmpty = panel();
   auto* empty = new QVBoxLayout(m_capsuleEmpty);
   empty->setContentsMargins(18, 23, 18, 23);
   auto* noLetters = mutedLabel(QStringLiteral("这里还没有封存的信。"));
   empty->addWidget(noLetters, 0, Qt::AlignHCenter);
-  auto* write = new QPushButton(QStringLiteral("写第一封信"));
-  write->setProperty("role", "link");
-  connect(write, &QPushButton::clicked, this, &MainWindow::onWrite);
-  empty->addWidget(write, 0, Qt::AlignHCenter);
+  if (!compact) {
+    auto* write = new QPushButton(QStringLiteral("写第一封信"));
+    write->setProperty("role", "link");
+    connect(write, &QPushButton::clicked, this, &MainWindow::onWrite);
+    empty->addWidget(write, 0, Qt::AlignHCenter);
+  }
   v->addWidget(m_capsuleEmpty);
   v->addStretch();
   m_stack->addWidget(page);
 }
 
 void MainWindow::buildScrapbookPage() {
+  const bool compact = FormFactor::compact();
   auto* page = new QWidget;
   auto* v = new QVBoxLayout(page);
   v->setContentsMargins(0, 0, 0, 0);
@@ -339,7 +422,11 @@ void MainWindow::buildScrapbookPage() {
   m_scrapView = new ScrapbookView;
 
   auto* bar = panel();
-  auto* document = new QHBoxLayout(bar);
+  auto* paperRow = new QHBoxLayout;
+  paperRow->setSpacing(7);
+  auto* actions = new QHBoxLayout;
+  actions->setSpacing(7);
+  auto* document = new QBoxLayout(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, bar);
   document->setContentsMargins(13, 10, 13, 10);
   document->setSpacing(7);
   m_scrapDate = new QDateEdit;
@@ -350,8 +437,8 @@ void MainWindow::buildScrapbookPage() {
   m_scrapDate->setDate(today);
   m_scrapDate->setMaximumDate(today);
   connect(m_scrapDate, &QDateEdit::dateChanged, this, &MainWindow::loadScrapbook);
-  document->addWidget(mutedLabel(QStringLiteral("日期")));
-  document->addWidget(m_scrapDate);
+  paperRow->addWidget(mutedLabel(QStringLiteral("日期")));
+  paperRow->addWidget(m_scrapDate);
 
   m_paperCombo = new QComboBox;
   m_paperCombo->setAccessibleName(QStringLiteral("手账纸张"));
@@ -366,21 +453,23 @@ void MainWindow::buildScrapbookPage() {
   connect(m_paperCombo, &QComboBox::currentIndexChanged, this, [this] {
     m_scrapView->setPaper(m_paperCombo->currentData().toString());
   });
-  document->addWidget(mutedLabel(QStringLiteral("纸张")));
-  document->addWidget(m_paperCombo);
-  document->addStretch();
+  paperRow->addWidget(mutedLabel(QStringLiteral("纸张")));
+  paperRow->addWidget(m_paperCombo, compact ? 1 : 0);
+  document->addLayout(paperRow);
+  if (!compact) document->addStretch();
 
   auto* exportButton = new QPushButton(QStringLiteral("导出 PNG"));
   connect(exportButton, &QPushButton::clicked, this, &MainWindow::exportScrapbook);
-  document->addWidget(exportButton);
+  actions->addWidget(exportButton);
   auto* save = new QPushButton(QStringLiteral("保存手账"));
   save->setProperty("role", "primary");
   connect(save, &QPushButton::clicked, this, &MainWindow::saveScrapbook);
-  document->addWidget(save);
+  actions->addWidget(save);
+  document->addLayout(actions);
 
   auto* toolbox = new QTabWidget;
   toolbox->setObjectName(QStringLiteral("scrapTools"));
-  toolbox->setFixedWidth(246);
+  if (!compact) toolbox->setFixedWidth(246);
   toolbox->setUsesScrollButtons(false);
   auto* materials = new QWidget;
   auto* insert = new QVBoxLayout(materials);
@@ -545,8 +634,8 @@ void MainWindow::buildScrapbookPage() {
   refreshSelection();
 
   v->addWidget(bar);
-  auto* workspace = new QHBoxLayout;
-  workspace->setSpacing(12);
+  auto* workspace = new QBoxLayout(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+  workspace->setSpacing(compact ? 4 : 12);
   auto* sheet = new QVBoxLayout;
   sheet->setSpacing(7);
   canvasTools->addStretch();
@@ -561,7 +650,7 @@ void MainWindow::buildScrapbookPage() {
     connect(button, &QPushButton::clicked, this, [this, fit] { m_scrapView->setFitPage(fit); });
     return button;
   };
-  addScale(QStringLiteral("适合窗口"), true);
+  addScale(compact ? QStringLiteral("整页") : QStringLiteral("适合窗口"), true);
   auto* actualSize = addScale(QStringLiteral("100%"), false);
   actualSize->setAccessibleName(QStringLiteral("按实际大小显示"));
   connect(toolbox, &QTabWidget::currentChanged, this, [this, toolbox, selectionTools, modes] {
@@ -571,13 +660,46 @@ void MainWindow::buildScrapbookPage() {
   sheet->addLayout(canvasTools);
   sheet->addWidget(m_scrapView, 1);
   workspace->addLayout(sheet, 1);
-  workspace->addWidget(toolbox);
+  if (compact) {
+    auto* scroll = new QScrollArea;
+    scroll->setObjectName(QStringLiteral("mobileScrapTools"));
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setFixedHeight(215);
+    scroll->setWidget(toolbox);
+    QScroller::grabGesture(scroll->viewport(), QScroller::TouchGesture);
+    auto* tools = new QPushButton(QStringLiteral("素材与调整"));
+    tools->setObjectName(QStringLiteral("mobileToggleScrapTools"));
+    tools->setCheckable(true);
+    workspace->addWidget(tools);
+    workspace->addWidget(scroll);
+    scroll->hide();
+    connect(tools, &QPushButton::toggled, scroll, &QWidget::setVisible);
+    connect(modes, &QButtonGroup::idClicked, tools, [tools](int mode) {
+      if (mode == ScrapbookView::PenTool) tools->setChecked(true);
+    });
+  } else {
+    workspace->addWidget(toolbox);
+  }
   v->addLayout(workspace, 1);
   m_stack->addWidget(page);
 }
 
 void MainWindow::buildExchangePage() {
-  m_stack->addWidget(new ExchangePage);
+  m_exchangePage = new ExchangePage;
+  m_stack->addWidget(m_exchangePage);
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event) {
+  if (FormFactor::compact() && (event->key() == Qt::Key_Back || event->key() == Qt::Key_Escape)) {
+    if (m_page == 3 && m_exchangePage->backToShelf()) return;
+    if (m_page != 0) {
+      switchPage(0);
+      return;
+    }
+  }
+  QMainWindow::keyPressEvent(event);
 }
 
 void MainWindow::switchPage(int index) {
@@ -586,10 +708,11 @@ void MainWindow::switchPage(int index) {
   m_page = index;
   m_stack->setCurrentIndex(index);
   m_navGroup->button(index)->setChecked(true);
-  static const char* titles[] = {"我的日记本", "时间胶囊", "自由手账", "心灵交换屋"};
+  static const char* titles[] = {"心屿日记", "时间胶囊", "手账工作台", "心灵交换屋"};
   m_pageTitle->setText(QString::fromUtf8(titles[index]));
-  m_headerWrite->setVisible(index == 0 || index == 1);
+  m_headerWrite->setVisible(!FormFactor::compact() && (index == 0 || index == 1));
   m_headerWrite->setText(index == 1 ? QStringLiteral("＋ 写一封信") : QStringLiteral("＋ 写一篇"));
+  if (changed && FormFactor::compact()) statusBar()->clearMessage();
   if (changed && index == 2) loadScrapbook();
   if (changed) fadeInPage();
 }
@@ -665,7 +788,8 @@ void MainWindow::rebuildCapsuleList() {
   const int n = m_capsuleList->count();
   m_capsuleList->setVisible(n > 0);
   m_capsuleEmpty->setVisible(n == 0);
-  m_capsuleNav->setText(n ? QStringLiteral("时间胶囊  %1").arg(n) : QStringLiteral("时间胶囊"));
+  const auto capsuleLabel = FormFactor::compact() ? QStringLiteral("胶囊") : QStringLiteral("时间胶囊");
+  m_capsuleNav->setText(n ? QStringLiteral("%1 %2").arg(capsuleLabel).arg(n) : capsuleLabel);
 }
 
 void MainWindow::onDateSelected(const QString& date) {
@@ -724,9 +848,13 @@ void MainWindow::openReader(const QString& id) {
 
   QDialog dlg(this);
   dlg.setWindowTitle(QStringLiteral("日记"));
-  dlg.resize(610, 470);
+  const bool compact = FormFactor::compact();
+  dlg.resize(compact ? QSize(width(), height()) : QSize(610, 470));
+#ifdef Q_OS_ANDROID
+  dlg.setWindowState(Qt::WindowMaximized);
+#endif
   auto* v = new QVBoxLayout(&dlg);
-  v->setContentsMargins(24, 24, 24, 20);
+  v->setContentsMargins(compact ? QMargins(15, 14, 15, 14) : QMargins(24, 24, 24, 20));
   v->setSpacing(12);
 
   const QString emoji = MoodPicker::displayEmoji(e.moodEmoji, e.mood);
@@ -794,7 +922,7 @@ void MainWindow::openReader(const QString& id) {
     }
   }
   v->addLayout(footer);
-  if (Theme::motionEnabled()) {
+  if (!compact && Theme::motionEnabled()) {
     dlg.setWindowOpacity(0.65);
     auto* fade = new QPropertyAnimation(&dlg, "windowOpacity", &dlg);
     fade->setDuration(160);
@@ -920,8 +1048,10 @@ void MainWindow::applyTheme(const QString& key, bool animate) {
 
 void MainWindow::updateThemeIcons() {
   const auto& pal = Theme::current();
-  m_brandIcon->setPixmap(Theme::icon(Theme::Icon::Book, pal.accent, 25).pixmap(QSize(25, 25), devicePixelRatioF()));
-  m_localDot->setPixmap(Theme::icon(Theme::Icon::Dot, pal.accent, 11).pixmap(QSize(11, 11), devicePixelRatioF()));
+  if (m_brandIcon)
+    m_brandIcon->setPixmap(Theme::icon(Theme::Icon::Book, pal.accent, 25).pixmap(QSize(25, 25), devicePixelRatioF()));
+  if (m_localDot)
+    m_localDot->setPixmap(Theme::icon(Theme::Icon::Dot, pal.accent, 11).pixmap(QSize(11, 11), devicePixelRatioF()));
   const Theme::Icon marks[] = {Theme::Icon::Journal, Theme::Icon::Letter, Theme::Icon::Scrapbook, Theme::Icon::Exchange};
   for (int i = 0; i < 4; ++i) m_navGroup->button(i)->setIcon(Theme::icon(marks[i], pal.navInk, 19));
   auto* search = m_search->findChild<QAction*>(QStringLiteral("searchIcon"));

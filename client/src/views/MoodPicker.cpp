@@ -1,4 +1,5 @@
 #include "MoodPicker.h"
+#include "../platform/FormFactor.h"
 
 #include <QButtonGroup>
 #include <QDialog>
@@ -38,6 +39,7 @@ QIcon emojiIcon(const QString& emoji) {
 } // namespace
 
 MoodPicker::MoodPicker(QWidget* parent) : QWidget(parent) {
+  const bool compact = FormFactor::compact();
   auto* column = new QVBoxLayout(this);
   column->setContentsMargins(0, 0, 0, 0);
   column->setSpacing(6);
@@ -55,10 +57,9 @@ MoodPicker::MoodPicker(QWidget* parent) : QWidget(parent) {
   m_clear->setProperty("role", "link");
   connect(m_clear, &QPushButton::clicked, this, [this] { choose(QString()); });
   header->addWidget(m_clear);
-  column->addLayout(header);
-
-  auto* row = new QHBoxLayout;
-  row->setSpacing(6);
+  auto* grid = new QGridLayout;
+  grid->setSpacing(6);
+  const int columns = compact ? 3 : quickChoiceCount;
   m_choices = new QButtonGroup(this);
   for (int i = 0; i < quickChoiceCount; ++i) {
     const QString emoji = QString::fromUtf8(choices[i].emoji);
@@ -70,15 +71,16 @@ MoodPicker::MoodPicker(QWidget* parent) : QWidget(parent) {
     button->setIconSize(QSize(20, 20));
     m_choices->addButton(button);
     connect(button, &QPushButton::clicked, this, [this, emoji] { choose(emoji); });
-    row->addWidget(button);
+    grid->addWidget(button, i / columns, i % columns);
   }
-  row->addStretch(1);
   auto* more = new QPushButton(QStringLiteral("自选 Emoji"));
   more->setProperty("role", "secondary");
   more->setAutoDefault(false);
   connect(more, &QPushButton::clicked, this, &MoodPicker::pickMore);
-  row->addWidget(more);
-  column->addLayout(row);
+  if (compact) header->insertWidget(2, more);
+  else grid->addWidget(more, 0, columns);
+  column->addLayout(header);
+  column->addLayout(grid);
   setMood(QString(), QString());
 }
 
@@ -131,11 +133,12 @@ void MoodPicker::choose(const QString& emoji) {
 }
 
 void MoodPicker::pickMore() {
+  const bool compact = FormFactor::compact();
   QDialog dialog(this);
   dialog.setWindowTitle(QStringLiteral("选择心情 Emoji"));
-  dialog.setMinimumWidth(460);
+  dialog.setMinimumWidth(compact ? 300 : 460);
   auto* column = new QVBoxLayout(&dialog);
-  column->setContentsMargins(20, 18, 20, 20);
+  column->setContentsMargins(compact ? QMargins(12, 12, 12, 12) : QMargins(20, 18, 20, 20));
   column->setSpacing(12);
 
   auto* row = new QHBoxLayout;
@@ -180,10 +183,12 @@ void MoodPicker::pickMore() {
       choose(emoji);
       dialog.accept();
     });
-    grid->addWidget(button, index / quickChoiceCount, index % quickChoiceCount);
+    const int columns = compact ? 4 : quickChoiceCount;
+    grid->addWidget(button, index / columns, index % columns);
     ++index;
   }
   column->addLayout(grid);
-  field->setFocus();
+  if (!compact) field->setFocus();
+  else grid->itemAt(0)->widget()->setFocus();
   dialog.exec();
 }

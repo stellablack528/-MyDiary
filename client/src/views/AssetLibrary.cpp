@@ -1,4 +1,5 @@
 #include "AssetLibrary.h"
+#include "../platform/FormFactor.h"
 #include <QFrame>
 #include "../database/Database.h"
 #include <QButtonGroup>
@@ -159,21 +160,24 @@ QPixmap AssetLibrary::officialIcon(const QString& kind) {
 // ---------------------------------------------------------------------------
 
 AssetLibraryDialog::AssetLibraryDialog(QWidget* parent) : QDialog(parent) {
+  const bool compact = FormFactor::compact();
   setWindowTitle(QStringLiteral("素材库"));
-  resize(690, 475);
+  resize(compact && parent ? parent->size() : QSize(690, 475));
   auto* root = new QVBoxLayout(this);
-  root->setContentsMargins(22, 20, 22, 19);
+  root->setContentsMargins(compact ? QMargins(12, 12, 12, 12) : QMargins(22, 20, 22, 19));
   root->setSpacing(13);
   auto* title = new QLabel(QStringLiteral("素材库"));
   title->setObjectName(QStringLiteral("dialogTitle"));
   root->addWidget(title);
-  auto* content = new QHBoxLayout;
+  auto* content = new QBoxLayout(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
   content->setSpacing(13);
   root->addLayout(content, 1);
 
   auto* categories = new QFrame;
   categories->setProperty("panel", true);
   auto* left = new QVBoxLayout(categories);
+  auto* categoryButtons = compact ? new QHBoxLayout : nullptr;
+  if (categoryButtons) left->addLayout(categoryButtons);
   left->setContentsMargins(9, 9, 9, 9);
   left->setSpacing(7);
   auto* grp = new QButtonGroup(this);
@@ -184,7 +188,8 @@ AssetLibraryDialog::AssetLibraryDialog(QWidget* parent) : QDialog(parent) {
     b->setCheckable(true);
     b->setProperty("role", "secondary");
     grp->addButton(b);
-    left->addWidget(b);
+    if (categoryButtons) categoryButtons->addWidget(b);
+    else left->addWidget(b);
     connect(b, &QPushButton::clicked, this, [this, c] { m_category = c; populate(); });
   }
   grp->buttons().first()->setChecked(true);

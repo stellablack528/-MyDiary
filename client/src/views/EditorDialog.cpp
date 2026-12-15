@@ -2,6 +2,7 @@
 #include "JournalPaper.h"
 #include "MoodPicker.h"
 #include "../Theme.h"
+#include "../platform/FormFactor.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateEdit>
@@ -13,13 +14,18 @@
 #include <QPlainTextEdit>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScroller>
 #include <QTimeZone>
 #include <QVBoxLayout>
 
 EditorDialog::EditorDialog(QWidget* parent) : QDialog(parent) {
   setWindowTitle(QStringLiteral("写日记"));
   setModal(true);
-  resize(615, 540);
+  resize(FormFactor::compact() && parent ? parent->size() : QSize(615, 540));
+#ifdef Q_OS_ANDROID
+  setWindowState(Qt::WindowMaximized);
+#endif
   QTimeZone tz("Asia/Shanghai");
   if (!tz.isValid()) tz = QTimeZone::systemTimeZone();
   m_today = QDateTime::currentDateTime().toTimeZone(tz).toString(QStringLiteral("yyyy-MM-dd"));
@@ -28,7 +34,7 @@ EditorDialog::EditorDialog(QWidget* parent) : QDialog(parent) {
 
 void EditorDialog::showEvent(QShowEvent* event) {
   QDialog::showEvent(event);
-  if (!Theme::motionEnabled()) return;
+  if (FormFactor::compact() || !Theme::motionEnabled()) return;
   setWindowOpacity(0.65);
   auto* fade = new QPropertyAnimation(this, "windowOpacity", this);
   fade->setDuration(160);
@@ -38,8 +44,23 @@ void EditorDialog::showEvent(QShowEvent* event) {
 
 void EditorDialog::buildUi() {
   const QDate today = QDate::fromString(m_today, Qt::ISODate);
-  auto* root = new QVBoxLayout(this);
-  root->setContentsMargins(24, 21, 24, 20);
+  const bool compact = FormFactor::compact();
+  auto* shell = new QVBoxLayout(this);
+  auto* root = shell;
+  shell->setContentsMargins(compact ? QMargins(13, 12, 13, 10) : QMargins(24, 21, 24, 20));
+  if (compact) {
+    auto* scroll = new QScrollArea;
+    scroll->setObjectName(QStringLiteral("mobileEditorScroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidgetResizable(true);
+    auto* fields = new QWidget;
+    root = new QVBoxLayout(fields);
+    root->setContentsMargins(0, 0, 0, 0);
+    scroll->setWidget(fields);
+    QScroller::grabGesture(scroll->viewport(), QScroller::TouchGesture);
+    shell->addWidget(scroll, 1);
+  }
   root->setSpacing(11);
 
   m_heading = new QLabel(QStringLiteral("写日记"));
@@ -51,15 +72,17 @@ void EditorDialog::buildUi() {
   auto* dateLabel = new QLabel(QStringLiteral("记录日期"));
   dateLabel->setProperty("muted", true);
   dateRow->addWidget(dateLabel);
+  dateLabel->setVisible(!compact);
   m_date = new QDateEdit();
   dateLabel->setBuddy(m_date);
   m_date->setCalendarPopup(true);
+  m_date->setAccessibleName(QStringLiteral("记录日期"));
   m_date->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
   m_date->setDate(today);
   m_date->setMaximumDate(today);
   dateRow->addWidget(m_date);
   dateRow->addStretch();
-  auto* paperLabel = new QLabel(QStringLiteral("日记纸张"));
+  auto* paperLabel = new QLabel(compact ? QStringLiteral("纸张") : QStringLiteral("日记纸张"));
   paperLabel->setProperty("muted", true);
   m_paperChoice = new QComboBox;
   m_paperChoice->setObjectName(QStringLiteral("diaryPaperChoice"));
@@ -150,7 +173,7 @@ void EditorDialog::buildUi() {
   m_save->setProperty("role", "primary");
   connect(m_save, &QPushButton::clicked, this, &EditorDialog::submit);
   footer->addWidget(m_save);
-  root->addLayout(footer);
+  shell->addLayout(footer);
 }
 
 void EditorDialog::onCapsuleToggled(bool checked) {

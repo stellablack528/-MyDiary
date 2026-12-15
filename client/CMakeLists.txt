@@ -8,6 +8,9 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Network)
+if(ANDROID AND Qt6_VERSION VERSION_GREATER_EQUAL "6.6")
+  qt_policy(SET QTP0002 NEW)
+endif()
 
 set(SOURCES
   src/main.cpp
@@ -18,6 +21,7 @@ set(SOURCES
   src/models/DiaryEntry.h
   src/network/ApiClient.cpp
   src/network/ApiClient.h
+  src/platform/FormFactor.h
   src/views/CalendarView.cpp
   src/views/CalendarView.h
   src/views/EditorDialog.cpp
@@ -44,7 +48,10 @@ set(SOURCES
   src/MainWindow.h
 )
 
-add_executable(soulharbor WIN32 ${SOURCES})
+qt_add_executable(soulharbor ${SOURCES})
+if(WIN32)
+  set_target_properties(soulharbor PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 if(MSVC)
   target_compile_options(soulharbor PRIVATE /utf-8)
 endif()
@@ -60,7 +67,33 @@ qt_add_resources(soulharbor diary_art PREFIX "/diary" BASE "${CMAKE_CURRENT_SOUR
 
 target_link_libraries(soulharbor PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network)
 
-# 开发期默认数据目录：与 Web 版共用 soul-harbor/data（迁移现有 diary.sqlite）
-set(SH_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../soul-harbor/data")
-string(REPLACE "\\" "/" SH_DATA_DIR "${SH_DATA_DIR}")
-target_compile_definitions(soulharbor PRIVATE SOUL_HARBOR_DATA_DIR="${SH_DATA_DIR}")
+if(ANDROID)
+  set_target_properties(soulharbor PROPERTIES
+    QT_ANDROID_PACKAGE_NAME "app.soulharbor.diary"
+    QT_ANDROID_APP_NAME "心屿日记"
+    QT_ANDROID_APP_ICON "@drawable/soulharbor"
+    QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/platform/android"
+    QT_ANDROID_VERSION_CODE 201
+    QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+    QT_ANDROID_MIN_SDK_VERSION 28
+    QT_ANDROID_TARGET_SDK_VERSION 35
+  )
+  if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a" OR CMAKE_ANDROID_ARCH_ABI STREQUAL "x86_64")
+    target_link_options(soulharbor PRIVATE "-Wl,-z,max-page-size=16384")
+  endif()
+  set(SOULHARBOR_ANDROID_OPENSSL_DIR "" CACHE PATH "Android OpenSSL ssl_3 directory")
+  if(SOULHARBOR_ANDROID_OPENSSL_DIR)
+    set(android_ssl_dir "${SOULHARBOR_ANDROID_OPENSSL_DIR}/${CMAKE_ANDROID_ARCH_ABI}")
+    set_property(TARGET soulharbor APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
+      "${android_ssl_dir}/libcrypto_3.so"
+      "${android_ssl_dir}/libssl_3.so")
+  endif()
+  if(COMMAND qt_add_android_permission)
+    qt_add_android_permission(soulharbor NAME android.permission.INTERNET)
+  endif()
+else()
+  # 保留已有桌面安装的日记目录。
+  set(SH_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../soul-harbor/data")
+  string(REPLACE "\\" "/" SH_DATA_DIR "${SH_DATA_DIR}")
+  target_compile_definitions(soulharbor PRIVATE SOUL_HARBOR_DATA_DIR="${SH_DATA_DIR}")
+endif()

@@ -1,5 +1,6 @@
 #include "ExchangePage.h"
 #include "../Theme.h"
+#include "../platform/FormFactor.h"
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -19,8 +20,10 @@
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QScroller>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QStackedWidget>
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -64,6 +67,7 @@ QString bookName(const QJsonObject& book) {
 
 ExchangePage::ExchangePage(QWidget* parent)
   : QWidget(parent), m_api(ApiClient::instance()) {
+  const bool compact = FormFactor::compact();
   setObjectName(QStringLiteral("exchangePage"));
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
@@ -71,6 +75,12 @@ ExchangePage::ExchangePage(QWidget* parent)
 
   auto* accountBar = new QHBoxLayout;
   accountBar->setSpacing(6);
+  auto* settings = button(QStringLiteral("连接设置"), "exchangeSettings");
+  settings->setCheckable(true);
+  auto* connectionSettings = new QWidget;
+  auto* connectionRow = new QHBoxLayout(connectionSettings);
+  connectionRow->setContentsMargins(0, 0, 0, 0);
+  connectionRow->setSpacing(5);
   m_profiles = new QButtonGroup(this);
   for (int i = 0; i < 2; ++i) {
     auto* account = button(i == 0 ? QStringLiteral("测试账号 A") : QStringLiteral("测试账号 B"));
@@ -78,17 +88,20 @@ ExchangePage::ExchangePage(QWidget* parent)
     account->setProperty("role", "secondary");
     account->setObjectName(i == 0 ? QStringLiteral("exchangeProfileA") : QStringLiteral("exchangeProfileB"));
     m_profiles->addButton(account, i);
-    accountBar->addWidget(account);
+    connectionRow->addWidget(account);
   }
   connect(m_profiles, &QButtonGroup::idClicked, this, &ExchangePage::chooseProfile);
-  m_activate = button(QStringLiteral("启用访客"), "exchangeActivate", true);
+  m_activate = button(QStringLiteral("以访客开始"), "exchangeActivate", true);
   connect(m_activate, &QPushButton::clicked, this, [this] { chooseProfile(m_api.profile()); });
   accountBar->addWidget(m_activate);
-  accountBar->addStretch();
   m_connection = label({}, "exchangeMeta");
   accountBar->addWidget(m_connection);
+  accountBar->addStretch();
+  accountBar->addWidget(settings);
   auto* server = button(QStringLiteral("服务器"), "exchangeServer");
-  accountBar->addWidget(server);
+  connectionRow->addWidget(server);
+  connectionRow->addStretch();
+  connect(settings, &QPushButton::toggled, connectionSettings, &QWidget::setVisible);
   connect(server, &QPushButton::clicked, this, [this] {
     bool accepted = false;
     const auto address = QInputDialog::getText(this, QStringLiteral("交换服务器"), QStringLiteral("服务器地址"),
@@ -98,26 +111,38 @@ ExchangePage::ExchangePage(QWidget* parent)
     }
   });
   layout->addLayout(accountBar);
+  layout->addWidget(connectionSettings);
+  connectionSettings->hide();
 
   auto* workspace = new QHBoxLayout;
   workspace->setSpacing(11);
   auto* shelf = new QFrame;
   shelf->setObjectName(QStringLiteral("exchangeShelf"));
-  shelf->setFixedWidth(171);
+  if (!compact) shelf->setFixedWidth(171);
   auto* shelfLayout = new QVBoxLayout(shelf);
   shelfLayout->setContentsMargins(10, 10, 10, 10);
   shelfLayout->setSpacing(5);
   shelfLayout->addWidget(label(QStringLiteral("交换本"), "exchangeShelfTitle"));
+  m_shelfHint = label({}, "exchangeEmpty");
+  m_shelfHint->setWordWrap(true);
+  shelfLayout->addWidget(m_shelfHint);
 
   m_books = new QListWidget;
   m_books->setObjectName(QStringLiteral("exchangeBooks"));
   m_books->setAccessibleName(QStringLiteral("交换本列表"));
   m_books->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   m_books->setTextElideMode(Qt::ElideRight);
-  shelfLayout->addWidget(m_books, 1);
-  connect(m_books, &QListWidget::currentItemChanged, this, [this](const QListWidgetItem* item) {
-    if (item) selectBook(item->data(Qt::UserRole).toString());
-  });
+  if (compact) {
+    connect(m_books, &QListWidget::itemClicked, this, [this](const QListWidgetItem* item) {
+      selectBook(item->data(Qt::UserRole).toString());
+    });
+    QScroller::grabGesture(m_books->viewport(), QScroller::TouchGesture);
+  } else {
+    shelfLayout->addWidget(m_books, 1);
+    connect(m_books, &QListWidget::currentItemChanged, this, [this](const QListWidgetItem* item) {
+      if (item) selectBook(item->data(Qt::UserRole).toString());
+    });
+  }
 
   m_create = button(QStringLiteral("创建好友本"), "exchangeCreate", true);
   shelfLayout->addWidget(m_create);
@@ -141,6 +166,7 @@ ExchangePage::ExchangePage(QWidget* parent)
   m_code->setAccessibleName(QStringLiteral("好友邀请码"));
   m_code->setMinimumWidth(0);
   m_code->setMaxLength(6);
+  if (compact) m_code->setInputMethodHints(Qt::ImhDigitsOnly);
   m_code->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[0-9]{0,6}")), m_code));
   m_join = button(QStringLiteral("加入"), "exchangeJoin");
   joinRow->addWidget(m_code, 1);
@@ -186,14 +212,24 @@ ExchangePage::ExchangePage(QWidget* parent)
         [this](const QJsonObject& result) { applyMatch(result, true); });
     }
   });
-  workspace->addWidget(shelf);
-
-  auto* reading = new QVBoxLayout;
+  if (compact) {
+    shelfLayout->addSpacing(7);
+    shelfLayout->addWidget(m_books, 1);
+  }
+  auto* readingPage = new QWidget;
+  auto* reading = new QVBoxLayout(readingPage);
+  reading->setContentsMargins(0, 0, 0, 0);
   reading->setSpacing(5);
   auto* header = new QHBoxLayout;
+  if (compact) {
+    auto* back = button(QStringLiteral("返回"), "exchangeBack");
+    connect(back, &QPushButton::clicked, this, &ExchangePage::backToShelf);
+    header->addWidget(back);
+  }
   auto* headings = new QVBoxLayout;
   headings->setSpacing(1);
   m_bookTitle = label(QStringLiteral("交换信纸"), "exchangeBookTitle");
+  if (compact) m_bookTitle->setWordWrap(true);
   m_bookStatus = label({}, "exchangeMeta");
   m_bookStatus->setWordWrap(true);
   headings->addWidget(m_bookTitle);
@@ -236,6 +272,7 @@ ExchangePage::ExchangePage(QWidget* parent)
   m_empty->setWordWrap(true);
   m_feed->addWidget(m_empty);
   m_letters->setWidget(letterSheet);
+  if (compact) QScroller::grabGesture(m_letters->viewport(), QScroller::TouchGesture);
   reading->addWidget(m_letters, 1);
 
   auto* entryRow = new QHBoxLayout;
@@ -277,8 +314,17 @@ ExchangePage::ExchangePage(QWidget* parent)
   connect(m_note, &QLineEdit::textChanged, this, &ExchangePage::updateControls);
   connect(m_note, &QLineEdit::returnPressed, m_sendNote, &QPushButton::click);
   connect(m_sendNote, &QPushButton::clicked, this, [this] { send(true); });
-  workspace->addLayout(reading, 1);
-  layout->addLayout(workspace, 1);
+  if (compact) {
+    m_compactWorkspace = new QStackedWidget;
+    m_compactWorkspace->addWidget(shelf);
+    m_compactWorkspace->addWidget(readingPage);
+    layout->addWidget(m_compactWorkspace, 1);
+    delete workspace;
+  } else {
+    workspace->addWidget(shelf);
+    workspace->addWidget(readingPage, 1);
+    layout->addLayout(workspace, 1);
+  }
 
   m_feedback = label({}, "exchangeFeedback");
   m_feedback->setWordWrap(true);
@@ -294,6 +340,12 @@ ExchangePage::ExchangePage(QWidget* parent)
 void ExchangePage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
   refresh();
+}
+
+bool ExchangePage::backToShelf() {
+  if (!m_compactWorkspace || m_compactWorkspace->currentIndex() == 0) return false;
+  selectBook({});
+  return true;
 }
 
 void ExchangePage::resetContext() {
@@ -373,7 +425,7 @@ void ExchangePage::loadBooks() {
           if (m_bookId == id) m_books->setCurrentItem(item);
         }
       }
-      if (m_bookId.isEmpty() && m_books->count()) {
+      if (!m_compactWorkspace && m_bookId.isEmpty() && m_books->count()) {
         m_books->setCurrentRow(0);
       }
       // A newer send/join can update the open book while a list request is in flight.
@@ -419,6 +471,9 @@ void ExchangePage::applyMatch(const QJsonObject& data, bool open) {
 }
 
 void ExchangePage::selectBook(const QString& id) {
+  if (m_compactWorkspace) {
+    m_compactWorkspace->setCurrentIndex(id.isEmpty() ? 0 : 1);
+  }
   if (m_bookId == id) return;
   if (!m_draftKey.isEmpty()) {
     m_draft.entry = m_entry->toPlainText();
@@ -527,11 +582,14 @@ void ExchangePage::updateControls() {
   const bool myTurn = m_book.value(QStringLiteral("myTurn")).toBool();
   const bool queued = m_matchState == QStringLiteral("queued");
   const bool matched = m_matchState == QStringLiteral("matched");
-  m_connection->setText(!signedIn ? QStringLiteral("访客未启用")
-    : m_linkOk ? QStringLiteral("已连接") : QStringLiteral("待连接"));
+  m_connection->setText(!signedIn ? QString() : m_linkOk ? QStringLiteral("已连接") : QStringLiteral("待连接"));
+  m_connection->setVisible(signedIn);
   m_activate->setVisible(!signedIn);
   m_activate->setEnabled(!m_actionBusy);
   for (auto* profile : m_profiles->buttons()) profile->setEnabled(!m_actionBusy);
+  m_shelfHint->setText(!signedIn ? QStringLiteral("用访客身份与好友交换日记，也可以按心情匿名匹配。")
+    : QStringLiteral("有好友的邀请码？输入后即可加入。"));
+  m_shelfHint->setVisible(m_books->count() == 0);
   m_create->setEnabled(available);
   m_code->setEnabled(available);
   m_join->setEnabled(available && m_code->text().size() == 6);

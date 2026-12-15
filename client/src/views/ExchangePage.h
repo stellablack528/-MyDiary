@@ -13,6 +13,7 @@ class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
+class QStackedWidget;
 class QShowEvent;
 class QVBoxLayout;
 
@@ -20,6 +21,7 @@ class ExchangePage final : public QWidget {
   Q_OBJECT
 public:
   explicit ExchangePage(QWidget* parent = nullptr);
+  bool backToShelf();
 
 protected:
   void showEvent(QShowEvent* event) override;
@@ -55,7 +57,9 @@ private:
   QPushButton* m_activate = nullptr;
   QLabel* m_connection = nullptr;
   QLabel* m_feedback = nullptr;
+  QLabel* m_shelfHint = nullptr;
   QListWidget* m_books = nullptr;
+  QStackedWidget* m_compactWorkspace = nullptr;
   QPushButton* m_create = nullptr;
   QLineEdit* m_code = nullptr;
   QPushButton* m_join = nullptr;

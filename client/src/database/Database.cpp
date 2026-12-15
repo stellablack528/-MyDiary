@@ -2,10 +2,12 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSet>
 #include <QSqlRecord>
+#include <QStandardPaths>
 #include <QTimeZone>
 #include <QUuid>
 
@@ -17,11 +19,11 @@ Database& Database::instance() {
 QString Database::defaultDataDir() {
   if (qEnvironmentVariableIsSet("SOUL_HARBOR_DATA"))
     return QString::fromLocal8Bit(qgetenv("SOUL_HARBOR_DATA"));
-#ifdef SOUL_HARBOR_DATA_DIR
-  return QStringLiteral(SOUL_HARBOR_DATA_DIR);
-#else
-  return QCoreApplication::applicationDirPath() + QStringLiteral("/data");
+#if defined(SOUL_HARBOR_DATA_DIR)
+  const QString projectData = QStringLiteral(SOUL_HARBOR_DATA_DIR);
+  if (QFileInfo::exists(QDir(projectData).filePath(QStringLiteral("diary.sqlite")))) return projectData;
 #endif
+  return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/diary");
 }
 
 void Database::refreshToday() {

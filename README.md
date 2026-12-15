@@ -1,6 +1,6 @@
 # mydiary · 心屿日记
 
-心屿日记（SoulHarbor）是一款基于 C++20、Qt 6 Widgets 和 SQLite 的桌面日记应用，使用 Drogon 服务端提供联机交换。
+心屿日记（SoulHarbor）是一款基于 C++20、Qt 6 Widgets 和 SQLite 的桌面及 Android 日记应用，使用 Drogon 服务端提供联机交换。两端共用日记数据结构，并各自在本机保存私人日记。
 
 - 日记与心情日历，支持常用心情和自选 Emoji。
 - 可切换留白、单横线、方格和点阵纸张。
@@ -13,6 +13,8 @@
 | 目录 | 内容 |
 | --- | --- |
 | `client/assets/` | 主题图片、界面和应用图标 |
+| `client/platform/android/` | Android 应用清单和启动图标 |
+| `client/src/platform/` | 桌面和移动端的布局选择 |
 | `client/src/models/` | 日记数据模型 |
 | `client/src/database/` | 本地 SQLite 日记存储 |
 | `client/src/network/` | Qt Network 请求、访客会话和凭证存储 |
@@ -25,7 +27,7 @@
 
 服务端的运行配置和 SQLite 建表脚本分别位于 `server/config.json` 和 `server/schema.sql`。
 
-## 构建
+## 构建桌面版
 
 需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6 的 Widgets、Sql、Network 和 QSQLITE 驱动。配置时需要让 CMake 找到本机的 Qt 6 安装。
 
@@ -36,7 +38,25 @@ cmake --build build --config Release
 
 单配置生成器通常把可执行文件放在 `build/`，Visual Studio 等多配置生成器放在 `build/Release/`。可执行文件名为 `soulharbor`，在 Windows 上为 `soulharbor.exe`。
 
-日记数据默认存放在项目的 `soul-harbor/data/`，也可以通过 `SOUL_HARBOR_DATA` 环境变量指定其他本地目录。
+日记数据默认存放在系统的应用数据目录。源码构建会继续读取项目 `soul-harbor/data/` 里的既有日记库。也可通过 `SOUL_HARBOR_DATA` 指定本地目录。
+
+在桌面上设置 `SOUL_HARBOR_MOBILE_PREVIEW=1` 可用 390 × 844 的窗口体验移动布局。
+
+## 构建 Android 测试版
+
+准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要 Android arm64-v8a kit。交换屋 HTTPS 联机需要对应 ABI 的 OpenSSL 3 动态库，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
+
+```sh
+"$QT_ANDROID/bin/qt-cmake" -S client -B build-android -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DQT_HOST_PATH="$QT_DESKTOP" \
+  -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+  -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
+  -DSOULHARBOR_ANDROID_OPENSSL_DIR="$ANDROID_OPENSSL/ssl_3"
+cmake --build build-android --target apk
+```
+
+APK 位于 `build-android/android-build/build/outputs/apk/`。应用包名为 `app.soulharbor.diary`，最低 Android 9。私人日记保存在应用的本地数据目录。用 x86_64 模拟器时，选择 Qt Android x86_64 kit。
 
 ## 联机服务
 
@@ -57,9 +77,9 @@ cmake --build server/build --parallel
 
 默认监听 `0.0.0.0:8080`，交换数据存放在配置文件同目录的 `data/exchange.sqlite`。配置与 `schema.sql` 一起复制到构建目录。本机联调可通过 `http://127.0.0.1:8080` 连接。跨机器使用时，通过 HTTPS 反向代理接入，并将服务监听限制在代理可访问的网络范围。
 
-打开桌面端的「心灵交换屋」，在「服务器」填写地址。也可以在启动前设置 `SOUL_HARBOR_SERVER_URL`。远程地址使用 HTTPS，本机回环地址支持 HTTP。
+打开「心灵交换屋」，在「连接设置 → 服务器」填写地址。也可以在桌面端启动前设置 `SOUL_HARBOR_SERVER_URL`。远程地址使用 HTTPS，本机回环地址支持 HTTP。用 USB 调试或模拟器时，可以运行 `adb reverse tcp:8080 tcp:8080` 让 Android 客户端通过默认的回环地址连接开发机器上的服务端。
 
-1. 点击「测试账号 A」，创建好友本并复制六位邀请码。
+1. 在连接设置中点击「测试账号 A」，创建好友本并复制六位邀请码。
 2. 切换到「测试账号 B」，输入邀请码加入。A 先投递，B 收到后可以回信。双方都可以留下便利贴。
 3. 任一方合上本子后，双方仍能回看。匿名流程中，A 和 B 选择同一心情，依次点击匹配即可进入另一个交换本。
 

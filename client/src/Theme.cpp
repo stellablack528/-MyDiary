@@ -170,7 +170,22 @@ QString stylesheet() {
     "stampFill", "stampInk", "hero", "heroLine", "brand", "focus",
   };
   QString qss = QStringLiteral(R"(
-QMainWindow, QWidget#central { background: {{page}}; }
+QMainWindow, QWidget#central, QWidget#mobileCentral { background: {{page}}; }
+QFrame#mobileNavigation { background: {{sidebar}}; border-top: 1px solid {{line}}; }
+QFrame#mobileNavigation QToolButton {
+  background: transparent; color: {{muted}}; border: 1px solid transparent;
+  border-radius: 8px; min-height: 42px; padding: 3px; font-size: 12px;
+}
+QFrame#mobileNavigation QToolButton:checked {
+  background: {{navFill}}; color: {{navInk}}; font-weight: bold;
+}
+QLabel#mobilePageTitle, QLabel#mobileHeroTitle {
+  font-family: "SimSun", "Noto Serif CJK SC", Georgia; font-weight: bold;
+}
+QLabel#mobilePageTitle { font-size: 27px; }
+QLabel#mobileHeroTitle { font-size: 23px; }
+QScrollArea#mobileEditorScroll, QScrollArea#mobileScrapTools { border: none; background: transparent; }
+QScrollArea#mobileEditorScroll > QWidget > QWidget { background: {{paper}}; }
 QWidget { color: {{ink}}; font-family: "Microsoft YaHei UI", "Segoe UI"; font-size: 13px; }
 QFrame#sidebar { background: {{sidebar}}; border-right: 1px solid {{line}}; }
 QLabel#brandIcon { background: {{brand}}; border-radius: 11px; }

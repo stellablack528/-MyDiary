@@ -27,7 +27,11 @@ int main(int argc, char** argv) {
   app.setStyleSheet(Theme::stylesheet());
 
   MainWindow window;
+#ifdef Q_OS_ANDROID
+  window.showMaximized();
+#else
   window.show();
+#endif
 
   if (idx >= 0) {
     const QString dir = (idx + 1 < args.size()) ? args[idx + 1] : QStringLiteral(".");
