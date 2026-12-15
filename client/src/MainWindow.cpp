@@ -38,6 +38,7 @@
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeySequence>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPropertyAnimation>
@@ -644,13 +645,13 @@ void MainWindow::buildScrapbookPage() {
     auto* item = m_scrapView->selectedScrapItem();
     if (!item || item->kind() != ScrapItem::Text) { notify(QStringLiteral("请先选中一个文字便签")); return; }
     const QColor color = QColorDialog::getColor(item->textColor(), this, QStringLiteral("文字颜色"));
-    if (color.isValid()) item->setTextColor(color);
+    if (color.isValid()) m_scrapView->setSelectedTextColor(color);
   });
   auto* fillColor = addEdit(QStringLiteral("便签底色"), [this] {
     auto* item = m_scrapView->selectedScrapItem();
     if (!item || item->kind() != ScrapItem::Text) { notify(QStringLiteral("请先选中一个文字便签")); return; }
     const QColor color = QColorDialog::getColor(item->fillColor(), this, QStringLiteral("便签底色"));
-    if (color.isValid()) item->setFillColor(color);
+    if (color.isValid()) m_scrapView->setSelectedFillColor(color);
   });
   auto* remove = new QPushButton(QStringLiteral("删除选中"));
   remove->setProperty("role", "danger");
@@ -676,6 +677,31 @@ void MainWindow::buildScrapbookPage() {
   workspace->setSpacing(compact ? 4 : 12);
   auto* sheet = new QVBoxLayout;
   sheet->setSpacing(7);
+  const auto addHistoryButton = [&](const QString& label, const QString& name, bool undo) {
+    auto* action = new QAction(label, page);
+    action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    auto keys = QKeySequence::keyBindings(undo ? QKeySequence::Undo : QKeySequence::Redo);
+    const QKeySequence ctrl(Qt::CTRL | (undo ? Qt::Key_Z : Qt::Key_Y));
+    if (!keys.contains(ctrl)) keys.append(ctrl);
+    action->setShortcuts(keys);
+    action->setEnabled(false);
+    page->addAction(action);
+    auto* button = new QPushButton(label);
+    button->setObjectName(name);
+    button->setProperty("role", "secondary");
+    button->setEnabled(false);
+    actions->insertWidget(undo ? 0 : 1, button);
+    connect(button, &QPushButton::clicked, action, &QAction::trigger);
+    connect(action, &QAction::triggered, m_scrapView, undo ? &ScrapbookView::undo : &ScrapbookView::redo);
+    const auto& history = m_scrapView->history();
+    connect(&history, undo ? &QUndoStack::canUndoChanged : &QUndoStack::canRedoChanged,
+      button, [button, action](bool available) {
+        button->setEnabled(available);
+        action->setEnabled(available);
+      });
+  };
+  addHistoryButton(QStringLiteral("撤销"), QStringLiteral("scrapUndo"), true);
+  addHistoryButton(QStringLiteral("重做"), QStringLiteral("scrapRedo"), false);
   canvasTools->addStretch();
   auto* scaleModes = new QButtonGroup(page);
   const auto addScale = [&](const QString& label, bool fit) {

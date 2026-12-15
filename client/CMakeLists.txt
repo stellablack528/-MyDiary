@@ -124,7 +124,7 @@ else()
   target_compile_definitions(soulharbor PRIVATE SOUL_HARBOR_DATA_DIR="${SH_DATA_DIR}")
 endif()
 
-option(SOULHARBOR_BUILD_TESTS "Build the exchange sync integration test" OFF)
+option(SOULHARBOR_BUILD_TESTS "Build the client integration tests" OFF)
 if(SOULHARBOR_BUILD_TESTS AND NOT ANDROID)
   add_executable(soulharbor-sync-test
     tests/test_sync.cpp
@@ -139,5 +139,15 @@ if(SOULHARBOR_BUILD_TESTS AND NOT ANDROID)
   endif()
   if(MSVC)
     target_compile_options(soulharbor-sync-test PRIVATE /utf-8)
+  endif()
+  add_executable(soulharbor-scrapbook-test
+    tests/test_scrapbook_history.cpp
+    src/Theme.cpp
+    src/views/ScrapbookView.cpp
+    src/views/PenStrokeItem.cpp
+  )
+  target_link_libraries(soulharbor-scrapbook-test PRIVATE Qt6::Widgets)
+  if(MSVC)
+    target_compile_options(soulharbor-scrapbook-test PRIVATE /utf-8)
   endif()
 endif()

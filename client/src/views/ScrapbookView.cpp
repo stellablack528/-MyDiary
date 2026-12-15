@@ -13,10 +13,13 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
+#include <QSet>
 #include <QStyleOptionGraphicsItem>
 #include <QWheelEvent>
 #include <QtMath>
 #include <cmath>
+#include <functional>
+#include <utility>
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
@@ -38,6 +41,83 @@ QString stickerSymbol(const QString& kind) {
   };
   return m.value(kind, QStringLiteral("★"));
 }
+
+class EditCommand final : public QUndoCommand {
+public:
+  EditCommand(const QString& text, std::function<void()> undo, std::function<void()> redo)
+    : QUndoCommand(text), m_undo(std::move(undo)), m_redo(std::move(redo)) {}
+
+  void undo() override { m_undo(); }
+  void redo() override { m_redo(); }
+
+private:
+  std::function<void()> m_undo;
+  std::function<void()> m_redo;
+};
+
+template<typename Value, typename Apply>
+void recordEdit(QUndoStack& history, const QString& label, const Value& before, const Value& after, Apply apply) {
+  if (before != after) {
+    history.push(new EditCommand(label, [apply, before] { apply(before); },
+                                      [apply, after] { apply(after); }));
+  }
+}
+
+class MembershipCommand final : public QUndoCommand {
+public:
+  MembershipCommand(QGraphicsScene& scene, const QList<QGraphicsItem*>& items,
+                    bool inserting, const QString& label)
+    : QUndoCommand(label), m_scene(scene), m_inserting(inserting), m_detached(inserting) {
+    for (auto* item : items) m_items.append({item, nullptr, item->isSelected()});
+  }
+
+  ~MembershipCommand() override {
+    // The command that detached the items owns them until they rejoin the scene.
+    if (m_detached) {
+      for (const auto& state : m_items) delete state.item;
+    }
+  }
+
+  void redo() override { m_inserting ? attach() : detach(); }
+  void undo() override { m_inserting ? detach() : attach(); }
+
+private:
+  struct Item {
+    QGraphicsItem* item;
+    QGraphicsItem* above;
+    bool selected;
+  };
+
+  void detach() {
+    const auto ordered = m_scene.items(Qt::AscendingOrder);
+    QSet<QGraphicsItem*> removing;
+    for (const auto& state : m_items) removing.insert(state.item);
+    m_items.clear();
+    for (qsizetype i = 0; i < ordered.size(); ++i) {
+      auto* item = ordered[i];
+      if (!removing.contains(item)) continue;
+      auto* above = i + 1 < ordered.size() ? ordered[i + 1] : nullptr;
+      if (above && above->zValue() != item->zValue()) above = nullptr;
+      m_items.append({item, above, item->isSelected()});
+      m_scene.removeItem(item);
+    }
+    m_detached = true;
+  }
+
+  void attach() {
+    for (auto it = m_items.crbegin(); it != m_items.crend(); ++it) {
+      m_scene.addItem(it->item);
+      if (it->above) it->item->stackBefore(it->above);
+      it->item->setSelected(it->selected);
+    }
+    m_detached = false;
+  }
+
+  QGraphicsScene& m_scene;
+  QList<Item> m_items;
+  bool m_inserting;
+  bool m_detached;
+};
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -61,10 +141,11 @@ void ScrapItem::setText(const QString& text) {
   f.setPointSizeF(m_fontSize);
   QFontMetricsF fm(f);
   const QRectF br = fm.boundingRect(QRectF(0, 0, 240, 400), Qt::TextWordWrap | Qt::AlignLeft, text);
+  prepareGeometryChange();
   m_natW = qMax(90.0, br.width() + 22);
   m_natH = qMax(40.0, br.height() + 22);
-  prepareGeometryChange();
   recalc();
+  update();
 }
 
 void ScrapItem::setSticker(const QString& kindName) {
@@ -202,7 +283,8 @@ void ScrapItem::mousePressEvent(QGraphicsSceneMouseEvent* e) {
     if (h >= 0) {
       setSelected(true);
       m_drag = (h == 4) ? Rotate : Scale;
-      m_pressPos = e->pos();
+      m_pressPos = e->scenePos();
+      m_pivot = mapToScene(center());
       m_startScale = scale();
       m_startRotation = rotation();
       e->accept();
@@ -214,17 +296,17 @@ void ScrapItem::mousePressEvent(QGraphicsSceneMouseEvent* e) {
 
 void ScrapItem::mouseMoveEvent(QGraphicsSceneMouseEvent* e) {
   if (m_drag == Rotate) {
-    const QPointF c = center();
-    const qreal a0 = std::atan2(m_pressPos.y() - c.y(), m_pressPos.x() - c.x());
-    const qreal a1 = std::atan2(e->pos().y() - c.y(), e->pos().x() - c.x());
+    const QPointF start = m_pressPos - m_pivot;
+    const QPointF current = e->scenePos() - m_pivot;
+    const qreal a0 = std::atan2(start.y(), start.x());
+    const qreal a1 = std::atan2(current.y(), current.x());
     setRotation(m_startRotation + (a1 - a0) * 180.0 / kPi);
     e->accept();
     return;
   }
   if (m_drag == Scale) {
-    const QPointF c = center();
-    const qreal d0 = QLineF(c, m_pressPos).length();
-    const qreal d1 = QLineF(c, e->pos()).length();
+    const qreal d0 = QLineF(m_pivot, m_pressPos).length();
+    const qreal d1 = QLineF(m_pivot, e->scenePos()).length();
     if (d0 > 0.0001) setItemScale(m_startScale * (d1 / d0));
     e->accept();
     return;
@@ -235,18 +317,6 @@ void ScrapItem::mouseMoveEvent(QGraphicsSceneMouseEvent* e) {
 void ScrapItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* e) {
   m_drag = None;
   QGraphicsItem::mouseReleaseEvent(e);
-}
-
-void ScrapItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* e) {
-  if (e->button() == Qt::LeftButton && m_kind == Text) {
-    bool ok = false;
-    const QString t = QInputDialog::getMultiLineText(nullptr, QStringLiteral("编辑便签文字"),
-      QStringLiteral("输入文字内容"), m_text, &ok);
-    if (ok) setText(t);
-    e->accept();
-    return;
-  }
-  QGraphicsItem::mouseDoubleClickEvent(e);
 }
 
 QJsonObject ScrapItem::toJson() const {
@@ -320,7 +390,17 @@ ScrapbookView::ScrapbookView(QWidget* parent) : QGraphicsView(parent) {
   setDragMode(QGraphicsView::RubberBandDrag);
   setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
   setAlignment(Qt::AlignCenter);
+  m_history.setUndoLimit(100);
   setFitPage(true);
+}
+
+ScrapbookView::ItemTransform::ItemTransform(QGraphicsItem* current)
+  : item(current), pos(current->pos()), scale(current->scale()), rotation(current->rotation()) {}
+
+void ScrapbookView::ItemTransform::apply() const {
+  item->setPos(pos);
+  item->setScale(scale);
+  item->setRotation(rotation);
 }
 
 void ScrapbookView::setFitPage(bool fit) {
@@ -424,7 +504,9 @@ QJsonArray ScrapbookView::toJson() const {
 
 void ScrapbookView::fromJson(const QJsonArray& arr) {
   clearCanvas();
-  for (const QJsonValue& v : arr)
+  // Persisted arrays are top-first. Reinsert from the bottom to retain ties in z-order.
+  for (qsizetype i = arr.size(); i > 0; --i) {
+    const QJsonValue v = arr.at(i - 1);
     if (v.isObject()) {
       const QJsonObject o = v.toObject();
       const QString t = o["type"].toString();
@@ -434,9 +516,15 @@ void ScrapbookView::fromJson(const QJsonArray& arr) {
         if (auto* it = ScrapItem::fromJson(o)) m_scene->addItem(it);
       }
     }
+  }
 }
 
-void ScrapbookView::clearCanvas() { m_scene->clear(); }
+void ScrapbookView::clearCanvas() {
+  m_dragStart.clear();
+  m_currentStroke = nullptr;
+  m_history.clear();
+  m_scene->clear();
+}
 
 QPointF ScrapbookView::spawnPos() {
   QPointF c = mapToScene(viewport()->rect().center());
@@ -447,19 +535,13 @@ QPointF ScrapbookView::spawnPos() {
 void ScrapbookView::addTextNote(const QString& text) {
   auto* it = new ScrapItem(ScrapItem::Text);
   it->setText(text.isEmpty() ? QStringLiteral("便签") : text);
-  m_scene->addItem(it);
-  it->setPos(spawnPos());
-  it->setZValue(qreal(m_scene->items().size()));
-  animateIn(it);
+  insertItem(it, QStringLiteral("添加便签"));
 }
 
 void ScrapbookView::addSticker(const QString& kindName) {
   auto* it = new ScrapItem(ScrapItem::Sticker);
   it->setSticker(kindName);
-  m_scene->addItem(it);
-  it->setPos(spawnPos());
-  it->setZValue(qreal(m_scene->items().size()));
-  animateIn(it);
+  insertItem(it, QStringLiteral("添加贴纸"));
 }
 
 void ScrapbookView::addImage(const QString& path, const QString& frame) {
@@ -470,10 +552,14 @@ void ScrapbookView::addImage(const QString& path, const QString& frame) {
     img = img.scaled(1200, 1200, Qt::KeepAspectRatio, Qt::SmoothTransformation);
   auto* it = new ScrapItem(ScrapItem::Image);
   it->setPixmap(QPixmap::fromImage(img), frame);
-  m_scene->addItem(it);
-  it->setPos(spawnPos());
-  it->setZValue(qreal(m_scene->items().size()));
-  animateIn(it);
+  insertItem(it, QStringLiteral("添加图片"));
+}
+
+void ScrapbookView::insertItem(ScrapItem* item, const QString& label) {
+  item->setPos(spawnPos());
+  item->setZValue(qreal(m_scene->items().size()) + 1);
+  m_history.push(new MembershipCommand(*m_scene, {item}, true, label));
+  animateIn(item);
 }
 
 bool ScrapbookView::exportPng(const QString& path) {
@@ -498,45 +584,76 @@ ScrapItem* ScrapbookView::selectedScrapItem() const {
 }
 
 void ScrapbookView::scaleSelected(qreal factor) {
-  if (auto* it = selectedScrapItem()) it->setItemScale(it->scale() * factor);
+  if (auto* item = selectedScrapItem()) {
+    recordEdit(m_history, QStringLiteral("缩放"), item->scale(),
+      qBound(0.1, item->scale() * factor, 8.0), [item](qreal scale) { item->setItemScale(scale); });
+  }
 }
 
 void ScrapbookView::rotateSelected(qreal degrees) {
-  if (auto* it = selectedScrapItem()) it->setItemRotation(it->rotation() + degrees);
+  if (auto* item = selectedScrapItem()) {
+    recordEdit(m_history, QStringLiteral("旋转"), item->rotation(),
+      item->rotation() + degrees, [item](qreal rotation) { item->setItemRotation(rotation); });
+  }
+}
+
+void ScrapbookView::setSelectedLayer(qreal layer) {
+  if (auto* item = selectedScrapItem()) {
+    recordEdit(m_history, QStringLiteral("调整图层"), item->zValue(), layer,
+      [item](qreal z) { item->setZValue(z); });
+  }
 }
 
 void ScrapbookView::raiseSelected() {
-  if (auto* it = selectedScrapItem()) it->setZValue(it->zValue() + 1);
+  if (auto* item = selectedScrapItem()) setSelectedLayer(item->zValue() + 1);
 }
 
 void ScrapbookView::lowerSelected() {
-  if (auto* it = selectedScrapItem()) it->setZValue(it->zValue() - 1);
+  if (auto* item = selectedScrapItem()) setSelectedLayer(item->zValue() - 1);
 }
 
 void ScrapbookView::toTop() {
-  auto* it = selectedScrapItem();
-  if (!it) return;
+  if (!selectedScrapItem()) return;
   qreal mz = 0;
   for (QGraphicsItem* gi : m_scene->items())
     if (auto* s = qgraphicsitem_cast<ScrapItem*>(gi)) mz = qMax(mz, s->zValue());
-  it->setZValue(mz + 1);
+  setSelectedLayer(mz + 1);
 }
 
 void ScrapbookView::toBottom() {
-  auto* it = selectedScrapItem();
-  if (!it) return;
+  if (!selectedScrapItem()) return;
   qreal mz = 0;
   for (QGraphicsItem* gi : m_scene->items())
     if (auto* s = qgraphicsitem_cast<ScrapItem*>(gi)) mz = qMin(mz, s->zValue());
-  it->setZValue(mz - 1);
+  setSelectedLayer(mz - 1);
 }
 
 void ScrapbookView::deleteSelected() {
+  finishDrag();
   const auto sel = m_scene->selectedItems();
-  for (QGraphicsItem* gi : sel) {
-    m_scene->removeItem(gi);
-    delete gi;
+  if (!sel.isEmpty()) m_history.push(new MembershipCommand(*m_scene, sel, false, QStringLiteral("删除选中元素")));
+}
+
+void ScrapbookView::setSelectedTextColor(const QColor& color) {
+  if (auto* item = selectedScrapItem(); item && item->kind() == ScrapItem::Text) {
+    recordEdit(m_history, QStringLiteral("修改文字颜色"), item->textColor(), color,
+      [item](const QColor& value) { item->setTextColor(value); });
   }
+}
+
+void ScrapbookView::setSelectedFillColor(const QColor& color) {
+  if (auto* item = selectedScrapItem(); item && item->kind() == ScrapItem::Text) {
+    recordEdit(m_history, QStringLiteral("修改便签底色"), item->fillColor(), color,
+      [item](const QColor& value) { item->setFillColor(value); });
+  }
+}
+
+void ScrapbookView::undo() {
+  if (!m_currentStroke && m_dragStart.isEmpty()) m_history.undo();
+}
+
+void ScrapbookView::redo() {
+  if (!m_currentStroke && m_dragStart.isEmpty()) m_history.redo();
 }
 
 void ScrapbookView::keyPressEvent(QKeyEvent* e) {
@@ -548,9 +665,8 @@ void ScrapbookView::keyPressEvent(QKeyEvent* e) {
 }
 
 void ScrapbookView::wheelEvent(QWheelEvent* e) {
-  if (auto* it = selectedScrapItem()) {
-    const qreal f = e->angleDelta().y() > 0 ? 1.1 : 1 / 1.1;
-    it->setItemScale(it->scale() * f);
+  if (m_dragStart.isEmpty() && selectedScrapItem() && e->angleDelta().y() != 0) {
+    scaleSelected(e->angleDelta().y() > 0 ? 1.1 : 1 / 1.1);
     e->accept();
     return;
   }
@@ -558,6 +674,8 @@ void ScrapbookView::wheelEvent(QWheelEvent* e) {
 }
 
 void ScrapbookView::setTool(ToolMode t) {
+  finishStroke();
+  finishDrag();
   m_tool = t;
   setDragMode(t == SelectTool ? RubberBandDrag : NoDrag);
   if (t != SelectTool) m_scene->clearSelection();
@@ -567,6 +685,8 @@ void ScrapbookView::setTool(ToolMode t) {
 
 void ScrapbookView::mousePressEvent(QMouseEvent* e) {
   if (e->button() != Qt::LeftButton) { QGraphicsView::mousePressEvent(e); return; }
+  finishStroke();
+  finishDrag();
   if (m_tool == PenTool) {
     m_currentStroke = new PenStrokeItem;
     m_currentStroke->setColor(m_penColor);
@@ -582,8 +702,7 @@ void ScrapbookView::mousePressEvent(QMouseEvent* e) {
     const auto hit = m_scene->items(sp);
     for (QGraphicsItem* gi : hit) {
       if (qgraphicsitem_cast<ScrapItem*>(gi) || qgraphicsitem_cast<PenStrokeItem*>(gi)) {
-        m_scene->removeItem(gi);
-        delete gi;
+        m_history.push(new MembershipCommand(*m_scene, {gi}, false, QStringLiteral("擦除元素")));
         break;
       }
     }
@@ -591,6 +710,10 @@ void ScrapbookView::mousePressEvent(QMouseEvent* e) {
     return;
   }
   QGraphicsView::mousePressEvent(e);
+  if (auto* grabbed = m_scene->mouseGrabberItem()) {
+    const auto items = grabbed->isSelected() ? m_scene->selectedItems() : QList<QGraphicsItem*>{grabbed};
+    for (auto* item : items) m_dragStart.append(ItemTransform(item));
+  }
 }
 
 void ScrapbookView::mouseMoveEvent(QMouseEvent* e) {
@@ -603,12 +726,45 @@ void ScrapbookView::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void ScrapbookView::mouseReleaseEvent(QMouseEvent* e) {
-  if (m_tool == PenTool && m_currentStroke) {
-    m_currentStroke = nullptr;
+  if (e->button() == Qt::LeftButton && m_currentStroke) {
+    finishStroke();
     e->accept();
     return;
   }
   QGraphicsView::mouseReleaseEvent(e);
+  if (e->button() == Qt::LeftButton) finishDrag();
+}
+
+void ScrapbookView::mouseDoubleClickEvent(QMouseEvent* e) {
+  auto* item = qgraphicsitem_cast<ScrapItem*>(itemAt(e->pos()));
+  if (m_tool == SelectTool && e->button() == Qt::LeftButton && item && item->kind() == ScrapItem::Text) {
+    finishDrag();
+    bool ok = false;
+    const QString text = QInputDialog::getMultiLineText(this, QStringLiteral("编辑便签文字"),
+      QStringLiteral("输入文字内容"), item->text(), &ok);
+    if (ok) recordEdit(m_history, QStringLiteral("编辑便签"), item->text(), text,
+      [item](const QString& value) { item->setText(value); });
+    e->accept();
+    return;
+  }
+  QGraphicsView::mouseDoubleClickEvent(e);
+}
+
+void ScrapbookView::finishStroke() {
+  if (auto* stroke = std::exchange(m_currentStroke, nullptr)) {
+    m_scene->removeItem(stroke);
+    m_history.push(new MembershipCommand(*m_scene, {stroke}, true, QStringLiteral("绘制笔迹")));
+  }
+}
+
+void ScrapbookView::finishDrag() {
+  if (m_dragStart.isEmpty()) return;
+  auto before = std::exchange(m_dragStart, {});
+  QList<ItemTransform> after;
+  for (const auto& state : before) after.append(ItemTransform(state.item));
+  recordEdit(m_history, QStringLiteral("调整画布元素"), before, after, [](const QList<ItemTransform>& states) {
+    for (const auto& state : states) state.apply();
+  });
 }
 
 void ScrapbookView::animateIn(ScrapItem* item) {

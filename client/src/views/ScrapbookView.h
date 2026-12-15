@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPixmap>
+#include <QUndoStack>
 
 // 画布上的单个元素：文字便签 / 内置贴纸胶带 / 本地图片
 class ScrapItem : public QGraphicsObject {
@@ -44,7 +45,6 @@ protected:
   void mousePressEvent(QGraphicsSceneMouseEvent*) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent*) override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent*) override;
-  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent*) override;
 
 private:
   enum Drag { None, Move, Scale, Rotate };
@@ -63,6 +63,7 @@ private:
 
   Drag m_drag = None;
   QPointF m_pressPos;
+  QPointF m_pivot;
   qreal m_startScale = 1.0;
   qreal m_startRotation = 0.0;
 
@@ -89,6 +90,7 @@ public:
   QJsonArray toJson() const;
   void fromJson(const QJsonArray& arr);
   void clearCanvas();
+  const QUndoStack& history() const { return m_history; }
 
   void addTextNote(const QString& text = QString());
   void addSticker(const QString& kindName);
@@ -109,6 +111,8 @@ public:
   ScrapItem* selectedScrapItem() const;
 
 public slots:
+  void undo();
+  void redo();
   void scaleSelected(qreal factor);
   void rotateSelected(qreal degrees);
   void raiseSelected();
@@ -116,6 +120,8 @@ public slots:
   void toTop();
   void toBottom();
   void deleteSelected();
+  void setSelectedTextColor(const QColor& color);
+  void setSelectedFillColor(const QColor& color);
 
 protected:
   void drawBackground(QPainter*, const QRectF&) override;
@@ -125,6 +131,7 @@ protected:
   void mousePressEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void mouseReleaseEvent(QMouseEvent*) override;
+  void mouseDoubleClickEvent(QMouseEvent*) override;
 
 private:
   QGraphicsScene* m_scene;
@@ -134,6 +141,22 @@ private:
   QPointF spawnPos();
   void drawPaper(QPainter*, const QRectF&) const;
   void animateIn(ScrapItem* item);
+  void insertItem(ScrapItem* item, const QString& label);
+  void finishStroke();
+  void finishDrag();
+  void setSelectedLayer(qreal layer);
+
+  struct ItemTransform {
+    explicit ItemTransform(QGraphicsItem* item);
+    void apply() const;
+    bool operator==(const ItemTransform&) const = default;
+    QGraphicsItem* item;
+    QPointF pos;
+    qreal scale;
+    qreal rotation;
+  };
+  QList<ItemTransform> m_dragStart;
+  QUndoStack m_history;
 
   ToolMode m_tool = SelectTool;
   QColor m_penColor{QColor("#4A2E1B")};

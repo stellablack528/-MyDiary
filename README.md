@@ -6,7 +6,7 @@
 - 可切换留白、单横线、方格和点阵纸张。
 - 时间胶囊在客户端加密标题和正文，到期后向密钥服务申请拆封。拆封后可以回信，并导出《时光回响》双栏长图。
 - 桌面版提供姜饼人挂件、本机随手记和专注计时。
-- 手账工作台支持便签、贴纸、图片、绘制和 PNG 导出。
+- 手账工作台支持便签、贴纸、图片、绘制、多步撤销与重做和 PNG 导出。
 - 心灵交换屋支持好友邀请码、按心情匿名匹配、轮流投递日记、彩色便利贴和归档。WebSocket 提醒新信和书写状态，断网时可先把投递存入本地发件箱。
 
 ## 项目结构
@@ -26,7 +26,8 @@
 | `server/src/middleware/` | Bearer Token 验证 |
 | `server/src/common/` | API 基础工具、密钥库接口和匿名交换 AC 自动机 |
 | `server/tests/` | HTTP 和 WebSocket 集成测试 |
-| `client/tests/` | 弱网、进程重启和重复投递的集成测试 |
+| `server/bench/` | Drogon C++20 协程负载生成器和本地压测流程 |
+| `client/tests/` | 同步集成测试与手账画布历史测试 |
 | `scripts/` | Drogon 构建与安装脚本 |
 
 服务端的运行配置和 SQLite 建表脚本分别位于 `server/config.json` 和 `server/schema.sql`。
@@ -68,7 +69,26 @@ APK 位于 `build-android/android-build/build/outputs/apk/`。应用包名为 `a
 - 已拆封的时间胶囊提供「给过去的自己回信」。一封原信可保存一封回信，支持修改和选择心情 Emoji。回信保存在本地，删除原信会同时删除对应回信。加密原信仍沿用密钥服务读取流程。
 - 「预览长图」把原信和当前回信排成两栏，在预览里可导出 PNG。预览包含正文。如果只想分享选段，可以先在相应的文本框选中文字。手机布局纵向显示原信和回信，导出的图片仍保留两栏。
 
+## 手账撤销与重做
+
+在手账工作台使用「撤销」和「重做」，桌面端也可使用 `Ctrl+Z` 和 `Ctrl+Y`。一次拖动结束后记为一步，选择多个元素一起拖动或删除时也记为一步。缩放、旋转、调整图层、插入元素、编辑便签、画笔与橡皮擦都可回退。画布在内存中保留最多 100 步。重新载入手账或切换日期会重新开始记录，「保存手账」会把当前画布写入日记库。
+
 ## 联机服务
+
+### Docker Compose 部署
+
+安装 Docker Engine 和 Compose v2 后，在项目根目录运行以下命令。
+
+```sh
+docker compose up --build -d --wait
+curl -fsS http://127.0.0.1:8080/api/v1/time
+```
+
+镜像在构建阶段编译固定版本的 Drogon 和 C++20 服务端，运行阶段使用非 root 用户。端口默认映射到宿主机的 `127.0.0.1:8080`，可设置 `SOULHARBOR_PORT` 改用其他本机端口。Compose 的 `exchange-data` 卷同时保存 SQLite 和胶囊主密钥。更新镜像或运行 `docker compose down` 后，这两份数据仍保留在卷内。
+
+默认的 HTTP 入口可供本机交换屋和云端校时使用。如果需要通过 Docker 端口转发使用加密时间胶囊，Drogon 通常会看到来自网桥的连接，因此需启用 HTTPS。可复制 `server/config.json` 并只读挂载到容器的 `/opt/soulharbor/config.json`，保留端口 8080 的内部健康检查，另外添加 HTTPS 监听器并发布对应端口。Drogon 的 HTTPS 监听器需要 `https: true`、`cert` 和 `key`，证书与私钥由服务 UID 10001 读取，证书须受客户端信任。
+
+### 原生 Linux 构建
 
 在 Linux 或 WSL 中，使用 C++20 编译器、CMake 3.21+、启用了 SQLite 的 Drogon 1.9.13+、SQLite 3.38+ 和 OpenSSL 开发库。可以用 [安装脚本](scripts/setup-drogon.sh) 在 Debian 或 Ubuntu WSL 中构建 Drogon。脚本默认安装到 E 盘的 `Dev/Drogon/install`。
 
@@ -132,7 +152,37 @@ python3 server/tests/test_privacy.py server/build/soulharbor-server
 cmake -S client -B build -DSOULHARBOR_BUILD_TESTS=ON
 cmake --build build --target soulharbor-sync-test
 ./build/soulharbor-sync-test server/build/soulharbor-server
+cmake --build build --target soulharbor-scrapbook-test
+QT_QPA_PLATFORM=offscreen ./build/soulharbor-scrapbook-test
 ```
+
+### 匿名匹配与投递压测
+
+先按原生 Linux 构建章节配置 Drogon，再启用负载生成器。
+
+```sh
+cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release \
+  -DSOULHARBOR_BUILD_BENCHMARK=ON
+cmake --build server/build --parallel
+python3 server/bench/run.py \
+  --server server/build/soulharbor-server \
+  --loadgen server/build/soulharbor-loadgen
+```
+
+C++20 协程负载生成器为每个并发客户端建立一条 HTTP 长连接，每条连接同时发送一个请求。测试脚本逐场启动仅监听回环地址的服务，并使用独立的临时 SQLite。夹具预置测试账号，建立连接后开始计时，账号准备与测后校验均在计时之外。
+
+- 匿名匹配每轮发送 12,000 次同心情入队请求，每个账号入队一次。测试结束后校验 6,000 本配对结果。
+- 投递每轮发送 32,768 封正文约 250 字节的日记。每本匿名交换本由两位成员交替发 16 封，不同交换本并发推进。测试结束后校验写入数、发信顺序和剩余回合。
+
+2026-12-15 本机 Linux 回环实测环境为 Debian 13 x86-64，AMD EPYC 9V45，执行环境可见 9 个逻辑 CPU。服务与负载生成器在同一环境，使用 GCC 14.2 Release、Drogon 1.9.13、SQLite 3.46.1 WAL、两个 HTTP I/O 线程和一个 SQLite 连接。每组跑 3 轮，下表取三轮各指标的中位数。QPS 为通过校验的响应数除以该轮耗时，P99 从每个已完成 HTTP 请求的往返时间计算。
+
+| 并发连接 | 匿名匹配 QPS | 匿名匹配 P99 | 投递 QPS | 投递 P99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 7,899 | 0.34 ms | 9,088 | 0.24 ms |
+| 8 | 13,980 | 0.99 ms | 28,078 | 0.71 ms |
+| 32 | 14,051 | 5.26 ms | 24,778 | 2.61 ms |
+
+共完成 402,912 个计时请求，HTTP、配对和回合校验均通过。这里测量的是原生 Linux 的同机 HTTP 路径。容器转发、TLS、广域网和 WebSocket 订阅客户端未纳入此次测量。
 
 ### API
 

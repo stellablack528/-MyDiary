@@ -1,0 +1,13 @@
+**
+!server/
+!server/CMakeLists.txt
+!server/Dockerfile
+!server/config.json
+!server/schema.sql
+!server/anonymous-words.txt
+!server/src/
+!server/src/**
+!shared/
+!shared/**
+!scripts/
+!scripts/setup-drogon.sh

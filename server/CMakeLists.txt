@@ -23,3 +23,9 @@ target_link_libraries(soulharbor-server PRIVATE Drogon::Drogon SQLite::SQLite3 O
 configure_file(config.json config.json COPYONLY)
 configure_file(schema.sql schema.sql COPYONLY)
 configure_file(anonymous-words.txt anonymous-words.txt COPYONLY)
+
+option(SOULHARBOR_BUILD_BENCHMARK "Build the local exchange load generator" OFF)
+if(SOULHARBOR_BUILD_BENCHMARK)
+  add_executable(soulharbor-loadgen bench/loadgen.cpp)
+  target_link_libraries(soulharbor-loadgen PRIVATE Drogon::Drogon)
+endif()
