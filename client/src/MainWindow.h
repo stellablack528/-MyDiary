@@ -1,5 +1,6 @@
 #pragma once
 #include <QMainWindow>
+#include <QSet>
 #include <QVector>
 #include "models/DiaryEntry.h"
 
@@ -95,9 +96,11 @@ private:
   void resetJournalFilter();
   void writeEntry(const QString& date, bool capsule);
   void openReader(const QString& id);
+  void presentReader(const DiaryEntry& entry);
   void editEntry(const DiaryEntry& e);
   void confirmDelete(const DiaryEntry& e);
   void revealCapsule(const QString& id);
+  QSet<QString> m_openingCapsules;
   void openScrapbookFor(const QString& date);
   void notify(const QString& msg);
   void applyTheme(const QString& key, bool animate);

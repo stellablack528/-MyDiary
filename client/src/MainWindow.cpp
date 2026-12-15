@@ -2,6 +2,7 @@
 #include "Theme.h"
 #include "database/Database.h"
 #include "network/ApiClient.h"
+#include "network/CapsuleVault.h"
 #include "platform/FormFactor.h"
 #include "views/CalendarView.h"
 #include "views/EditorDialog.h"
@@ -746,7 +747,8 @@ void MainWindow::createEntryItem(QListWidget* list, const DiaryEntry& e, bool ca
   QString meta = e.date;
   if (!mood.isEmpty()) meta += QStringLiteral(" · ") + mood;
   QString title = e.title.trimmed();
-  if (title.isEmpty()) title = e.isCapsule() ? QStringLiteral("一封未命名的信") : QStringLiteral("无标题日记");
+  if (title.isEmpty()) title = e.isEncryptedCapsule() ? QStringLiteral("加密信件") :
+      e.isCapsule() ? QStringLiteral("一封未命名的信") : QStringLiteral("无标题日记");
   if (capsule && !e.unlockOn.isEmpty()) meta += QStringLiteral("  ·  拆信 ") + e.unlockOn;
   const QString preview = capsule || e.isCapsule() ? capsuleStatus(e) : e.preview.simplified();
   auto* item = new QListWidgetItem(title, list);
@@ -824,7 +826,7 @@ void MainWindow::writeEntry(const QString& date, bool capsule) {
   dlg.createNew(date, capsule);
   if (dlg.exec() != QDialog::Accepted || !dlg.saved()) return;
   DiaryEntry e = dlg.result();
-  if (Database::instance().createEntry(e).isEmpty()) {
+  if (!e.isEncryptedCapsule() && Database::instance().createEntry(e).isEmpty()) {
     notify(QStringLiteral("保存失败：") + Database::instance().lastError());
     return;
   }
@@ -845,9 +847,16 @@ void MainWindow::onOpenCapsuleItem(QListWidgetItem* item) {
 }
 
 void MainWindow::openReader(const QString& id) {
-  DiaryEntry e = Database::instance().getEntry(id);
-  if (e.id.isEmpty()) return;
+  const auto entry = Database::instance().getEntry(id);
+  if (entry.id.isEmpty()) return;
+  if (entry.isEncryptedCapsule() && !entry.openedAt.isEmpty()) {
+    revealCapsule(id);
+    return;
+  }
+  presentReader(entry);
+}
 
+void MainWindow::presentReader(const DiaryEntry& e) {
   QDialog dlg(this);
   dlg.setWindowTitle(QStringLiteral("日记"));
   const bool compact = FormFactor::compact();
@@ -874,7 +883,8 @@ void MainWindow::openReader(const QString& id) {
   v->addLayout(readerHeader);
 
   auto* title = heading(e.title.isEmpty()
-    ? (e.isCapsule() ? QStringLiteral("一封未命名的信") : QStringLiteral("无标题日记")) : e.title, "dialogTitle");
+    ? (e.isEncryptedCapsule() ? QStringLiteral("加密信件") :
+      e.isCapsule() ? QStringLiteral("一封未命名的信") : QStringLiteral("无标题日记")) : e.title, "dialogTitle");
   title->setWordWrap(true);
   v->addWidget(title);
 
@@ -885,6 +895,11 @@ void MainWindow::openReader(const QString& id) {
     auto* env = new EnvelopeWidget;
     env->setStatus(e.status, e.daysLeft, e.unlockOn);
     v->addWidget(env, 1);
+    auto* storageHint = mutedLabel(e.isEncryptedCapsule()
+      ? QStringLiteral("标题与正文已加密，拆封时从原服务领取密钥。")
+      : QStringLiteral("这封旧信沿用云端时间校验。"));
+    storageHint->setWordWrap(true);
+    v->addWidget(storageHint);
 
     auto* back = new QPushButton(QStringLiteral("返回"));
     back->setProperty("role", "secondary");
@@ -961,9 +976,43 @@ void MainWindow::confirmDelete(const DiaryEntry& e) {
 }
 
 void MainWindow::revealCapsule(const QString& id) {
+  if (m_openingCapsules.contains(id)) return;
+  const auto stored = Database::instance().getEntry(id);
+  if (!stored.isCapsule()) return;
+  m_openingCapsules.insert(id);
+
+  if (stored.isEncryptedCapsule()) {
+    notify(QStringLiteral("正在向原服务校验时间并领取密钥…"));
+    capsule::release(stored, this, [this, id, envelope = stored.capsuleEnvelope]
+        (std::optional<capsule::OpenedLetter> letter, const QString& error) {
+      m_openingCapsules.remove(id);
+      if (!letter) {
+        notify(error);
+        return;
+      }
+      auto& database = Database::instance();
+      auto entry = database.getEntry(id);
+      if (entry.capsuleEnvelope != envelope) return;
+      if (entry.openedAt.isEmpty()) {
+        if (!database.openCapsule(id, letter->verifiedUtc, envelope)) {
+          notify(QStringLiteral("本机未能更新拆封状态，原始信件已保留。"));
+          return;
+        }
+        entry = database.getEntry(id);
+        if (entry.capsuleEnvelope != envelope) return;
+        refreshEntries();
+      }
+      entry.title = letter->title;
+      entry.body = letter->body;
+      presentReader(entry);
+    });
+    return;
+  }
+
   notify(QStringLiteral("正在校验云端时间…"));
   ApiClient::instance().request("GET", QStringLiteral("/api/v1/time"), {}, this,
     [this, id](const ApiClient::Reply& reply) {
+      m_openingCapsules.remove(id);
       const auto utcMs = reply.data.value(QStringLiteral("utcMs")).toInteger();
       if (!reply.ok() || utcMs <= 0) {
         notify(QStringLiteral("云端时间校验失败，信件仍保持封存。"));

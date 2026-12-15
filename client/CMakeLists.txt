@@ -21,6 +21,8 @@ set(SOURCES
   src/models/DiaryEntry.h
   src/network/ApiClient.cpp
   src/network/ApiClient.h
+  src/network/CapsuleVault.cpp
+  src/network/CapsuleVault.h
   src/network/ExchangeSocket.cpp
   src/network/ExchangeSocket.h
   src/network/SyncWorker.cpp
@@ -69,6 +71,7 @@ qt_add_resources(soulharbor diary_art PREFIX "/diary" BASE "${CMAKE_CURRENT_SOUR
   assets/botanical.jpg assets/ocean.jpg assets/gingerbread.jpg assets/chevron.png assets/check.png
   assets/soulharbor.ico)
 
+target_include_directories(soulharbor PRIVATE ../shared)
 target_link_libraries(soulharbor PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network Qt6::WebSockets)
 
 if(ANDROID)
@@ -86,16 +89,25 @@ if(ANDROID)
     target_link_options(soulharbor PRIVATE "-Wl,-z,max-page-size=16384")
   endif()
   set(SOULHARBOR_ANDROID_OPENSSL_DIR "" CACHE PATH "Android OpenSSL ssl_3 directory")
-  if(SOULHARBOR_ANDROID_OPENSSL_DIR)
-    set(android_ssl_dir "${SOULHARBOR_ANDROID_OPENSSL_DIR}/${CMAKE_ANDROID_ARCH_ABI}")
-    set_property(TARGET soulharbor APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
-      "${android_ssl_dir}/libcrypto_3.so"
-      "${android_ssl_dir}/libssl_3.so")
+  set(android_ssl_dir "${SOULHARBOR_ANDROID_OPENSSL_DIR}/${CMAKE_ANDROID_ARCH_ABI}")
+  if(NOT EXISTS "${android_ssl_dir}/libcrypto_3.so" OR NOT EXISTS "${android_ssl_dir}/libssl_3.so"
+     OR NOT EXISTS "${SOULHARBOR_ANDROID_OPENSSL_DIR}/include/openssl/evp.h")
+    message(FATAL_ERROR "Set SOULHARBOR_ANDROID_OPENSSL_DIR to the Android OpenSSL 3 ssl_3 directory.")
   endif()
+  add_library(soulharbor-android-crypto SHARED IMPORTED)
+  set_target_properties(soulharbor-android-crypto PROPERTIES
+    IMPORTED_LOCATION "${android_ssl_dir}/libcrypto_3.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${SOULHARBOR_ANDROID_OPENSSL_DIR}/include")
+  target_link_libraries(soulharbor PRIVATE soulharbor-android-crypto)
+  set_property(TARGET soulharbor APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
+    "${android_ssl_dir}/libcrypto_3.so"
+    "${android_ssl_dir}/libssl_3.so")
   if(COMMAND qt_add_android_permission)
     qt_add_android_permission(soulharbor NAME android.permission.INTERNET)
   endif()
 else()
+  find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
+  target_link_libraries(soulharbor PRIVATE OpenSSL::Crypto)
   # 保留已有桌面安装的日记目录。
   set(SH_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../soul-harbor/data")
   string(REPLACE "\\" "/" SH_DATA_DIR "${SH_DATA_DIR}")

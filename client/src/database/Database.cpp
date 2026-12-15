@@ -110,6 +110,7 @@ bool Database::migrate() {
       !ensureColumn("scrapbook_json", "scrapbook_json TEXT") ||
       !ensureColumn("mood_emoji", "mood_emoji TEXT NOT NULL DEFAULT ''") ||
       !ensureColumn("diary_paper", "diary_paper TEXT NOT NULL DEFAULT 'plain'") ||
+      !ensureColumn("capsule_envelope", "capsule_envelope TEXT") ||
       !q.exec(QStringLiteral(
         "CREATE TABLE IF NOT EXISTS sync_outbox ("
         " client_msg_id TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, guest_id TEXT NOT NULL,"
@@ -142,6 +143,9 @@ DiaryEntry Database::rowToEntry(QSqlQuery& q) const {
   if (!paper.isEmpty()) e.paper = paper;
   e.unlockOn = q.value("unlock_on").toString();
   e.openedAt = q.value("opened_at").toString();
+  e.capsuleEnvelope = optionalText("capsule_envelope");
+  const int protectedColumn = columns.indexOf(QStringLiteral("has_capsule_envelope"));
+  if (protectedColumn >= 0) e.hasCapsuleEnvelope = q.value(protectedColumn).toBool();
   e.createdAt = q.value("created_at").toString();
   e.updatedAt = q.value("updated_at").toString();
   e.revision = q.value("revision").toInt();
@@ -158,7 +162,7 @@ QVector<DiaryEntry> Database::listEntries() {
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
     "SELECT id, date, title, mood, unlock_on, opened_at, created_at, updated_at, revision,"
-    " visibility, notebook_id, mood_emoji, diary_paper,"
+    " visibility, notebook_id, mood_emoji, diary_paper, capsule_envelope IS NOT NULL AS has_capsule_envelope,"
     " CASE WHEN unlock_on IS NULL OR opened_at IS NOT NULL THEN substr(body,1,180) END AS preview"
     " FROM entries ORDER BY date DESC, created_at DESC, id DESC"));
   if (q.exec()) while (q.next()) out.append(rowToEntry(q));
@@ -171,7 +175,7 @@ QVector<DiaryEntry> Database::search(const QString& query) {
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
     "SELECT id, date, title, mood, unlock_on, opened_at, created_at, updated_at, revision,"
-    " visibility, notebook_id, mood_emoji, diary_paper,"
+    " visibility, notebook_id, mood_emoji, diary_paper, capsule_envelope IS NOT NULL AS has_capsule_envelope,"
     " CASE WHEN unlock_on IS NULL OR opened_at IS NOT NULL THEN substr(body,1,180) END AS preview"
     " FROM entries WHERE instr(lower(title), lower(?)) > 0"
     " OR ((unlock_on IS NULL OR opened_at IS NOT NULL) AND instr(lower(body), lower(?)) > 0)"
@@ -200,6 +204,10 @@ DiaryEntry Database::firstEntryOn(const QString& date) {
 }
 
 QString Database::createEntry(DiaryEntry& entry) {
+  if (entry.isEncryptedCapsule() && (entry.capsuleEnvelope.isEmpty() || entry.unlockOn.isEmpty())) {
+    m_lastError = QStringLiteral("加密胶囊缺少封存信息。");
+    return {};
+  }
   if (entry.id.isEmpty()) entry.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
   entry.createdAt = nowIso();
   entry.updatedAt = entry.createdAt;
@@ -209,12 +217,12 @@ QString Database::createEntry(DiaryEntry& entry) {
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
     "INSERT INTO entries (id,date,title,body,mood,unlock_on,opened_at,created_at,updated_at,revision,"
-    "visibility,notebook_id,scrapbook_json,mood_emoji,diary_paper)"
-    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+    "visibility,notebook_id,scrapbook_json,mood_emoji,diary_paper,capsule_envelope)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
   q.addBindValue(entry.id);
   q.addBindValue(entry.date);
-  q.addBindValue(entry.title);
-  q.addBindValue(nnStr(entry.body));
+  q.addBindValue(entry.isEncryptedCapsule() ? QStringLiteral("") : nnStr(entry.title));
+  q.addBindValue(entry.isEncryptedCapsule() ? QStringLiteral("") : nnStr(entry.body));
   q.addBindValue(nnStr(entry.mood));
   q.addBindValue(dbStr(entry.unlockOn));
   q.addBindValue(dbStr(entry.openedAt));
@@ -226,6 +234,7 @@ QString Database::createEntry(DiaryEntry& entry) {
   q.addBindValue(dbStr(entry.scrapbookJson));
   q.addBindValue(nnStr(entry.moodEmoji));
   q.addBindValue(entry.paper.isEmpty() ? QStringLiteral("plain") : entry.paper);
+  q.addBindValue(dbStr(entry.capsuleEnvelope));
   if (!q.exec()) {
     m_lastError = q.lastError().text();
     return QString();
@@ -238,7 +247,7 @@ bool Database::updateEntry(const DiaryEntry& entry) {
   q.prepare(QStringLiteral(
     "UPDATE entries SET date = ?, title = ?, body = ?, mood = ?, mood_emoji = ?, diary_paper = ?,"
     " updated_at = ?, revision = revision + 1"
-    " WHERE id = ? AND revision = ?"));
+    " WHERE id = ? AND revision = ? AND capsule_envelope IS NULL"));
   q.addBindValue(entry.date);
   q.addBindValue(entry.title);
   q.addBindValue(nnStr(entry.body));
@@ -282,7 +291,7 @@ bool Database::deleteEntry(const QString& id, int revision) {
   return q.numRowsAffected() > 0;
 }
 
-bool Database::openCapsule(const QString& id, const QDateTime& verifiedUtc) {
+bool Database::openCapsule(const QString& id, const QDateTime& verifiedUtc, const QString& expectedEnvelope) {
   if (!verifiedUtc.isValid()) return false;
   QTimeZone zone("Asia/Shanghai");
   if (!zone.isValid()) zone = QTimeZone(8 * 3600);
@@ -291,11 +300,12 @@ bool Database::openCapsule(const QString& id, const QDateTime& verifiedUtc) {
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
     "UPDATE entries SET opened_at = ?, updated_at = ?, revision = revision + 1"
-    " WHERE id = ? AND opened_at IS NULL AND unlock_on IS NOT NULL AND unlock_on <> '' AND unlock_on <= ?"));
+    " WHERE id = ? AND opened_at IS NULL AND unlock_on IS NOT NULL AND unlock_on <> '' AND unlock_on <= ? AND capsule_envelope IS ?"));
   q.addBindValue(timestamp);
   q.addBindValue(timestamp);
   q.addBindValue(id);
   q.addBindValue(verifiedDay);
+  q.addBindValue(dbStr(expectedEnvelope));
   if (!q.exec()) { m_lastError = q.lastError().text(); return false; }
   return q.numRowsAffected() > 0;
 }

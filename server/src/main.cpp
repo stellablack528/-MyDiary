@@ -1,5 +1,7 @@
 #include "Api.h"
 #include "ExchangeEvents.h"
+#include "CapsuleVault.h"
+#include "WordFilter.h"
 
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -45,6 +47,25 @@ int main(int argc, char **argv) {
         if (sqlite3_exec(handle, schema.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) {
             throw std::runtime_error(sqlite3_errmsg(handle));
         }
+        bool existingCapsules = false;
+        if (sqlite3_exec(handle, "SELECT 1 FROM capsule_keys LIMIT 1", [](void *found, int, char **, char **) {
+            *static_cast<bool *>(found) = true;
+            return 0;
+        }, &existingCapsules, nullptr) != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(handle));
+
+        auto keyFile = fs::path(config.get("capsule_master_key_file", "").asString());
+        if (keyFile.empty()) keyFile = filename.string() + ".capsule-key";
+        else if (keyFile.is_relative()) keyFile = configPath.parent_path() / keyFile;
+        initializeCapsuleVault(keyFile, existingCapsules);
+        auto wordFile = fs::path(config.get("anonymous_word_file", "").asString());
+        if (wordFile.empty()) {
+            wordFile = fs::read_symlink("/proc/self/exe").parent_path() / "anonymous-words.txt";
+        } else if (wordFile.is_relative()) {
+            wordFile = configPath.parent_path() / wordFile;
+        }
+        initializeWordFilter(wordFile);
+        config.removeMember("capsule_master_key_file");
+        config.removeMember("anonymous_word_file");
         sqlite.reset();
         // Allow Drogon to configure SQLite threading before it opens its pool.
         if (sqlite3_shutdown() != SQLITE_OK) throw std::runtime_error("Cannot reset SQLite after schema setup");
@@ -53,6 +74,7 @@ int main(int argc, char **argv) {
         server.loadConfigJson(config);
         registerAuthFilter();
         registerAuth();
+        registerCapsuleVault();
         registerExchange();
         registerExchangeEvents();
         server.setExceptionHandler([](const std::exception &error, const HttpRequestPtr &,

@@ -30,7 +30,8 @@ public:
   void selectProfile(int profile);
   void ensureGuest(QObject* context, Handler handler);
   void request(const QByteArray& method, const QString& path, const QJsonObject& data,
-               QObject* context, Handler handler, bool authenticated = true);
+               QObject* context, Handler handler, bool authenticated = true,
+               const QUrl& publicOrigin = {});
   static QString messageFor(const Reply& reply);
 
 signals:

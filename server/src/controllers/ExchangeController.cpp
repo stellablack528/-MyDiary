@@ -1,5 +1,6 @@
 #include "Api.h"
 #include "ExchangeEvents.h"
+#include "WordFilter.h"
 
 #include <algorithm>
 #include <charconv>
@@ -69,6 +70,7 @@ Task<HttpResponsePtr> sendMessage(HttpRequestPtr request, std::string id, bool n
     }
     const auto user = guest(request);
     const std::string kind = note ? "note" : "entry";
+    const int blocked = matchesAnonymousWord(text) ? 1 : 0;
 
     // The INSERT and turn trigger run in one statement. Duplicate requests retain
     // the original message and do not advance the turn twice.
@@ -76,11 +78,11 @@ Task<HttpResponsePtr> sendMessage(HttpRequestPtr request, std::string id, bool n
         "INSERT INTO messages(book_id, guest_id, operation_id, kind, body, color)"
         " SELECT id, ?2, ?3, ?4, ?5, ?6 FROM books WHERE id = ?1 AND archived_at IS NULL"
         " AND partner_id IS NOT NULL AND (owner_id = ?2 OR partner_id = ?2)"
-        " AND (?4 = 'note' OR turn_id = ?2)"
+        " AND (?4 = 'note' OR turn_id = ?2) AND (?7 = 0 OR mode <> 'anonymous')"
         " ON CONFLICT(book_id, guest_id, operation_id) DO NOTHING RETURNING id,"
         " (SELECT owner_id FROM books WHERE books.id = ?1) AS owner,"
         " (SELECT partner_id FROM books WHERE books.id = ?1) AS partner",
-        id, user, operation, kind, text, color);
+        id, user, operation, kind, text, color, blocked);
     Json::Value reply;
     if (!inserted.empty()) {
         const auto messageId = inserted[0]["id"].as<std::int64_t>();
@@ -107,7 +109,12 @@ Task<HttpResponsePtr> sendMessage(HttpRequestPtr request, std::string id, bool n
     if (book.empty()) throw Error(k404NotFound, "book_not_found");
     if (!book[0]["archived_at"].isNull()) throw Error(k409Conflict, "archived");
     if (book[0]["partner_id"].isNull()) throw Error(k409Conflict, "waiting_for_partner");
-    throw Error(k409Conflict, "not_your_turn");
+    if (!note && book[0]["turn_id"].as<std::string>() != user)
+        throw Error(k409Conflict, "not_your_turn");
+    if (blocked && book[0]["mode"].as<std::string>() == "anonymous")
+        throw Error(k422UnprocessableEntity, "anonymous_content_blocked");
+    // A concurrent state change can invalidate the original insert predicate.
+    throw Error(k503ServiceUnavailable, "try_again");
 }
 } // namespace
 

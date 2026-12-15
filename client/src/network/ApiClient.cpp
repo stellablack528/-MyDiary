@@ -184,10 +184,11 @@ void ApiClient::ensureGuest(QObject* context, Handler handler) {
 }
 
 void ApiClient::request(const QByteArray& method, const QString& path, const QJsonObject& data,
-                        QObject* context, Handler handler, bool authenticated) {
-  const QUrl url = m_server.resolved(QUrl(path));
-  if (m_server.isEmpty() || url.host() != m_server.host() || url.port() != m_server.port() ||
-      url.scheme() != m_server.scheme() || !url.path().startsWith(QStringLiteral("/api/v1/"))) {
+                        QObject* context, Handler handler, bool authenticated, const QUrl& publicOrigin) {
+  const auto origin = !authenticated && !publicOrigin.isEmpty() ? parseServer(publicOrigin.toString()) : m_server;
+  const QUrl url = origin.resolved(QUrl(path));
+  if (origin.isEmpty() || url.host() != origin.host() || url.port() != origin.port() ||
+      url.scheme() != origin.scheme() || !url.path().startsWith(QStringLiteral("/api/v1/"))) {
     QTimer::singleShot(0, context, [handler = std::move(handler)] {
       handler({0, {}, QStringLiteral("invalid_server")});
     });
@@ -201,7 +202,6 @@ void ApiClient::request(const QByteArray& method, const QString& path, const QJs
   req.setRawHeader("Accept", "application/json");
   const auto token = authenticated ? m_guests[m_profile].token : QByteArray{};
   const auto sentProfile = m_profile;
-  const auto origin = m_server;
   if (!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token);
   QNetworkReply* response = nullptr;
   if (method == "GET") {
@@ -280,6 +280,12 @@ QString ApiClient::messageFor(const Reply& reply) {
     {QStringLiteral("invite_unavailable"), QStringLiteral("这个邀请码已过期、已被使用，或属于当前账号。")},
     {QStringLiteral("not_your_turn"), QStringLiteral("这一回合轮到对方写日记。")},
     {QStringLiteral("waiting_for_partner"), QStringLiteral("等对方加入后就能写日记了。")},
+    {QStringLiteral("anonymous_content_blocked"), QStringLiteral("匿名交换暂不接收这段内容。正文仍保存在发件箱，可以复制后调整。")},
+    {QStringLiteral("capsule_requires_tls"), QStringLiteral("密钥服务需要 HTTPS 或本机回环转发。")},
+    {QStringLiteral("capsule_locked"), QStringLiteral("这封信还没到拆封日。")},
+    {QStringLiteral("capsule_not_found"), QStringLiteral("原服务找不到这封信托管的密钥。")},
+    {QStringLiteral("invalid_capsule_date"), QStringLiteral("请选择云端日期之后的拆信日期。")},
+    {QStringLiteral("capsule_conflict"), QStringLiteral("这封信的托管信息无法确认，正文仍在编辑器中。")},
     {QStringLiteral("archived"), QStringLiteral("交换本已经合上，可以回看之前的记录。")},
     {QStringLiteral("book_not_found"), QStringLiteral("当前账号找不到这个交换本。")},
     {QStringLiteral("rate_limited"), QStringLiteral("操作有点频繁，等一分钟再试。")},

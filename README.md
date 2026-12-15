@@ -4,7 +4,7 @@
 
 - 日记与心情日历，支持常用心情和自选 Emoji。
 - 可切换留白、单横线、方格和点阵纸张。
-- 支持按日期解封的时间胶囊。
+- 时间胶囊在客户端加密标题和正文，到期后向密钥服务申请拆封。
 - 手账工作台支持便签、贴纸、图片、绘制和 PNG 导出。
 - 心灵交换屋支持好友邀请码、按心情匿名匹配、轮流投递日记、彩色便利贴和归档。WebSocket 提醒新信和书写状态，断网时可先把投递存入本地发件箱。
 
@@ -17,11 +17,12 @@
 | `client/src/platform/` | 桌面和移动端的布局选择 |
 | `client/src/models/` | 日记数据模型 |
 | `client/src/database/` | 本地 SQLite 日记存储 |
-| `client/src/network/` | HTTP 请求、WebSocket 连接、离线发件箱和访客会话 |
+| `client/src/network/` | HTTP 请求、WebSocket、离线发件箱和胶囊密钥托管 |
+| `shared/crypto/` | Qt 与 Drogon 共用的 OpenSSL AES-GCM 封装 |
 | `client/src/views/` | 日记、手账、日历和交换屋界面 |
 | `server/src/controllers/` | 访客注册与交换日记接口 |
 | `server/src/middleware/` | Bearer Token 验证 |
-| `server/src/common/` | 服务端响应、限流和数据库访问工具 |
+| `server/src/common/` | API 基础工具、密钥库接口和匿名交换 AC 自动机 |
 | `server/tests/` | HTTP 和 WebSocket 集成测试 |
 | `client/tests/` | 弱网、进程重启和重复投递的集成测试 |
 | `scripts/` | Drogon 构建与安装脚本 |
@@ -30,7 +31,7 @@
 
 ## 构建桌面版
 
-需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6.5+ 的 Widgets、Sql、Network、WebSockets 和 QSQLITE 驱动。配置时需要让 CMake 找到本机的 Qt 6 安装。
+需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6.5+ 的 Widgets、Sql、Network、WebSockets 和 QSQLITE 驱动。构建还需要 OpenSSL 1.1.1 或更新版开发库。配置时让 CMake 找到 Qt 和 OpenSSL。
 
 ```sh
 cmake -S client -B build -DCMAKE_BUILD_TYPE=Release
@@ -45,7 +46,7 @@ cmake --build build --config Release
 
 ## 构建 Android 测试版
 
-准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要带 Qt WebSockets 的 Android arm64-v8a kit。交换屋 HTTPS 联机需要对应 ABI 的 OpenSSL 3 动态库，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
+准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要带 Qt WebSockets 的 Android arm64-v8a kit。交换屋 HTTPS 和时间胶囊需要对应 ABI 的 OpenSSL 3 动态库及头文件，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
 
 ```sh
 "$QT_ANDROID/bin/qt-cmake" -S client -B build-android -G Ninja \
@@ -93,6 +94,22 @@ cmake --build server/build --parallel
 - 网络错误和服务端临时故障触发带随机抖动的指数退避。重试把同一个 `client_msg_id` 作为 HTTP `operationId` 发送。服务端幂等回复后，客户端在读到权威历史时清理本地待确认记录。交换本归档或回合变化造成拒绝时，客户端保留正文并显示原因。
 - WebSocket 使用 Bearer 握手、带随机 nonce 的应用层 Ping/Pong 和退避重连。连接不可用时，打开交换屋仍可通过 HTTP 刷新。发件箱按服务地址和访客身份隔离，切换访客后，该访客的发件箱会在切回时继续同步。
 
+### 加密时间胶囊
+
+新信件的标题和正文在 Qt 客户端用随机 AES-256-GCM 密钥与随机 nonce 加密。SQLite 保留密文、拆信日期和领取凭证。客户端经 HTTPS 上传密钥和日期，Drogon 按 UTC+08:00 的日期零点判断是否释放。密钥库使用每封信独立的领取凭证，因此拆信日期可跨越访客账号的有效期。
+
+服务端只收到密钥和托管元数据。密钥在服务端 SQLite 中由独立的主密钥再次加密。托管服务掌握释放密钥的权力，仍属于受信任的一方。生产环境使用 HTTPS。若由本机反向代理终止 TLS，代理通过回环地址连接 Drogon，密钥接口只接受 TLS 或回环请求。
+
+- 默认主密钥文件与数据库并列，例如 `data/exchange.sqlite.capsule-key`。可通过服务端配置的 `capsule_master_key_file` 指定另一个文件，权限须限制在当前用户。备份数据库时保留对应的主密钥。已有胶囊而主密钥丢失时，服务拒绝启动。
+- 封存和拆读需要联网。断网封存失败时保留当前编辑内容，恢复网络后可重试。已拆封的新信仍以密文保存，再次读取会连接原密钥服务。
+- 本地列表会显示封存日期等公开于该设备的元数据。加密标题和正文在拆封后可读，本地搜索不会匹配加密内容。旧胶囊沿用云端校时与原有存储格式。
+
+### 匿名交换词库
+
+Drogon 启动时加载 `anonymous-words.txt`，构建 Aho–Corasick 自动机。词库使用 UTF-8，每行一个字面短语，支持空行和以 `#` 开头的注释。匹配忽略 ASCII 大小写，中文按 UTF-8 字面匹配。可在配置中通过 `anonymous_word_file` 指定自定义路径，改动后重启服务。
+
+命中词库的匿名日记和便利贴会在写入前返回 422。回合和历史不变，客户端保留未投递的正文供取回。好友本允许自由书写。词库是一组可维护的字面规则，覆盖范围取决于维护的短语。
+
 ### 联机测试
 
 构建后可运行下面的测试。它会在本机启动临时服务，使用单独的数据库验证双人联机流程。
@@ -101,6 +118,8 @@ cmake --build server/build --parallel
 python3 server/tests/test_exchange.py server/build/soulharbor-server
 # 实时接口测试需要 Python websockets 14+
 python3 server/tests/test_realtime.py server/build/soulharbor-server
+# 加密托管测试需要 Python cryptography
+python3 server/tests/test_privacy.py server/build/soulharbor-server
 
 cmake -S client -B build -DSOULHARBOR_BUILD_TESTS=ON
 cmake --build build --target soulharbor-sync-test
@@ -113,6 +132,8 @@ cmake --build build --target soulharbor-sync-test
 | --- | --- | --- |
 | POST | `/api/v1/auth/guest` | 创建访客并返回 Bearer Token |
 | GET | `/api/v1/time` | 获取 UTC 毫秒时间戳 `utcMs` |
+| POST | `/api/v1/capsules/{id}/seal` | 以 `claim`、`key` 和 `unlockOn` 托管密钥 |
+| POST | `/api/v1/capsules/{id}/release` | 验证领取凭证 `claim` 与服务端时间，再返回密钥 |
 | POST | `/api/v1/exchange/create` | 创建好友本，接受可选的 `operationId` |
 | POST | `/api/v1/exchange/join` | 用请求中的 `code` 加入好友本 |
 | GET | `/api/v1/exchange/books` | 列出交换本和每本最新的对方日记 ID |
@@ -124,8 +145,6 @@ cmake --build build --target soulharbor-sync-test
 | POST | `/api/v1/exchange/{id}/archive` | 归档交换本 |
 
 交换接口需要 `Authorization: Bearer <token>`。日记和便利贴投递均带一个 32 位小写十六进制 `operationId`，重试时复用它以避免重复提交。颜色可用 `peach`、`sage`、`cream` 或 `lilac`。
-
-时间胶囊的正文和拆封日期保存在本地。点拆封时客户端只请求服务器 UTC 时间，并按上海时区判断是否到期。服务不可达时保留封存状态。这个功能校验的是应用内拆封时间，本地数据库的读取权限由操作系统管理。
 
 ## 许可证
 

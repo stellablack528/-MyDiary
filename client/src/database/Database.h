@@ -28,7 +28,7 @@ public:
   bool updateScrapbook(const QString& id, const QString& json);
   bool saveScrapbookForDate(const QString& date, const QString& json);
   bool deleteEntry(const QString& id, int revision);
-  bool openCapsule(const QString& id, const QDateTime& verifiedUtc);
+  bool openCapsule(const QString& id, const QDateTime& verifiedUtc, const QString& expectedEnvelope = {});
 
 private:
   Database() = default;

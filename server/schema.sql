@@ -63,4 +63,11 @@ BEGIN
     WHERE id = NEW.book_id;
 END;
 
+CREATE TABLE IF NOT EXISTS capsule_keys (
+  id TEXT PRIMARY KEY,
+  claim_hash TEXT NOT NULL,
+  unlock_at INTEGER NOT NULL,
+  wrapped_key TEXT NOT NULL
+);
+
 COMMIT;

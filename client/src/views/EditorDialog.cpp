@@ -1,4 +1,6 @@
 #include "EditorDialog.h"
+#include "../database/Database.h"
+#include "../network/ApiClient.h"
 #include "JournalPaper.h"
 #include "MoodPicker.h"
 #include "../Theme.h"
@@ -150,6 +152,11 @@ void EditorDialog::buildUi() {
   cs->addWidget(s12);
   cs->addStretch();
   root->addWidget(m_capsuleSettings);
+  m_capsuleHint = new QLabel(QStringLiteral("标题和正文会在本机加密。封存和读信都需要连接密钥服务。"));
+  m_capsuleHint->setProperty("muted", true);
+  m_capsuleHint->setWordWrap(true);
+  m_capsuleHint->hide();
+  root->addWidget(m_capsuleHint);
   m_capsuleSettings->setVisible(false);
   connect(s3, &QPushButton::clicked, this, [this] { applyShortcut(3); });
   connect(s12, &QPushButton::clicked, this, [this] { applyShortcut(12); });
@@ -178,6 +185,7 @@ void EditorDialog::buildUi() {
 
 void EditorDialog::onCapsuleToggled(bool checked) {
   m_capsuleSettings->setVisible(checked);
+  m_capsuleHint->setVisible(checked);
   m_save->setText(checked ? QStringLiteral("封存这封信") : QStringLiteral("保存日记"));
 }
 
@@ -202,6 +210,7 @@ void EditorDialog::createNew(const QString& date, bool isCapsule) {
   m_capsule->setVisible(true);
   m_capsule->setChecked(isCapsule);
   m_capsuleSettings->setVisible(isCapsule);
+  m_capsuleHint->setVisible(isCapsule);
   m_moodPicker->setMood(QString(), QString());
   setPaperChoice(m_result.paper);
   m_error->setVisible(false);
@@ -219,6 +228,7 @@ void EditorDialog::editExisting(const DiaryEntry& entry) {
   m_capsule->setChecked(false);
   m_capsule->setVisible(false);
   m_capsuleSettings->setVisible(false);
+  m_capsuleHint->hide();
   m_moodPicker->setMood(entry.moodEmoji, entry.mood);
   setPaperChoice(entry.paper);
   m_error->setVisible(false);
@@ -251,10 +261,54 @@ bool EditorDialog::validate() {
   return true;
 }
 
+void EditorDialog::reject() {
+  if (!m_sealing) QDialog::reject();
+}
+
+void EditorDialog::showSealMessage(const QString& message) {
+  m_error->setText(message);
+  m_error->show();
+  if (auto* scroll = findChild<QScrollArea*>(QStringLiteral("mobileEditorScroll")))
+    scroll->ensureWidgetVisible(m_error);
+}
+
 void EditorDialog::submit() {
+  if (m_sealing) return;
   gather();
-  m_error->setVisible(false);
-  if (!validate()) { m_error->setVisible(true); return; }
-  m_saved = true;
-  accept();
+  m_error->hide();
+  if (!validate()) { m_error->show(); return; }
+  if (m_result.unlockOn.isEmpty()) {
+    m_saved = true;
+    accept();
+    return;
+  }
+
+  const auto origin = ApiClient::instance().server();
+  if (!m_pendingSeal || m_pendingSeal->fingerprint != capsule::fingerprint(m_result, origin))
+    m_pendingSeal = capsule::prepare(m_result, origin);
+  if (!m_pendingSeal) {
+    showSealMessage(QStringLiteral("无法准备加密信件，请检查服务地址。正文仍在编辑器中。"));
+    return;
+  }
+
+  m_sealing = true;
+  setEnabled(false);
+  showSealMessage(QStringLiteral("正在托管拆信密钥…"));
+  capsule::deposit(*m_pendingSeal, this, [this](QString error) {
+    m_sealing = false;
+    setEnabled(true);
+    if (!error.isEmpty()) {
+      showSealMessage(error + QStringLiteral(" 正文仍在编辑器中，可再次尝试封存。"));
+      return;
+    }
+    auto sealed = m_pendingSeal->entry;
+    if (Database::instance().createEntry(sealed).isEmpty()) {
+      showSealMessage(QStringLiteral("本机未能保存信件，正文仍在编辑器中。"));
+      return;
+    }
+    m_pendingSeal.reset();
+    m_result = std::move(sealed);
+    m_saved = true;
+    accept();
+  });
 }

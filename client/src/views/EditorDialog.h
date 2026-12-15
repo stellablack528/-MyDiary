@@ -1,6 +1,7 @@
 #pragma once
 #include <QDialog>
 #include "../models/DiaryEntry.h"
+#include "../network/CapsuleVault.h"
 
 class QCheckBox;
 class QComboBox;
@@ -25,6 +26,7 @@ public:
 
 protected:
   void showEvent(QShowEvent* event) override;
+  void reject() override;
 
 private slots:
   void onCapsuleToggled(bool checked);
@@ -40,16 +42,20 @@ private:
   QWidget* m_capsuleSettings;
   QDateEdit* m_unlockDate;
   QLabel* m_error;
+  QLabel* m_capsuleHint;
   QLabel* m_heading;
   QPushButton* m_save;
   MoodPicker* m_moodPicker;
 
   DiaryEntry m_result;
   bool m_saved = false;
+  bool m_sealing = false;
+  std::optional<capsule::PendingSeal> m_pendingSeal;
   QString m_today;
 
   void buildUi();
   void setPaperChoice(const QString& key);
   void gather();
   bool validate();
+  void showSealMessage(const QString& message);
 };

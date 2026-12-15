@@ -13,6 +13,8 @@ struct DiaryEntry {
   QString paper = QStringLiteral("plain");
   QString unlockOn;    // YYYY-MM-DD or empty
   QString openedAt;
+  QString capsuleEnvelope;
+  bool hasCapsuleEnvelope = false;
   QString createdAt;
   QString updatedAt;
   int revision = 1;
@@ -25,6 +27,7 @@ struct DiaryEntry {
   int daysLeft = 0;
   QString preview;
 
+  bool isEncryptedCapsule() const { return hasCapsuleEnvelope || !capsuleEnvelope.isEmpty(); }
   bool isCapsule() const { return !status.isEmpty(); }
 
   // 根据 today 计算状态/倒计时/预览
