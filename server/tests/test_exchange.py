@@ -160,10 +160,11 @@ def verify():
             assert ok(exchange + "/match", t)["bookId"] == paired[0][1]["bookId"]
     print("PASS: clock, Bearer, invite race, turn and idempotency, cursor, notes, archive, anonymous race, restart")
 
-try:
-    verify()
-except BaseException:
-    print((root / "server.log").read_text(), file=sys.stderr)
-    raise
-finally:
-    shutil.rmtree(root)
+if __name__ == "__main__":
+    try:
+        verify()
+    except BaseException:
+        print((root / "server.log").read_text(), file=sys.stderr)
+        raise
+    finally:
+        shutil.rmtree(root)

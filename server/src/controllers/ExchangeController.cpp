@@ -1,4 +1,5 @@
 #include "Api.h"
+#include "ExchangeEvents.h"
 
 #include <algorithm>
 #include <charconv>
@@ -7,6 +8,11 @@ using namespace api;
 
 namespace {
 constexpr char memberBook[] = "SELECT * FROM books WHERE id = ?1 AND (owner_id = ?2 OR partner_id = ?2)";
+
+void notifyBook(const orm::Row &row) {
+    exchangeChanged(row["id"].as<std::string>(), row["owner_id"].as<std::string>(),
+                    row["partner_id"].isNull() ? std::string{} : row["partner_id"].as<std::string>());
+}
 
 Json::Value describeBook(const orm::Row &row, const std::string &user) {
     Json::Value value;
@@ -71,11 +77,16 @@ Task<HttpResponsePtr> sendMessage(HttpRequestPtr request, std::string id, bool n
         " SELECT id, ?2, ?3, ?4, ?5, ?6 FROM books WHERE id = ?1 AND archived_at IS NULL"
         " AND partner_id IS NOT NULL AND (owner_id = ?2 OR partner_id = ?2)"
         " AND (?4 = 'note' OR turn_id = ?2)"
-        " ON CONFLICT(book_id, guest_id, operation_id) DO NOTHING RETURNING id",
+        " ON CONFLICT(book_id, guest_id, operation_id) DO NOTHING RETURNING id,"
+        " (SELECT owner_id FROM books WHERE books.id = ?1) AS owner,"
+        " (SELECT partner_id FROM books WHERE books.id = ?1) AS partner",
         id, user, operation, kind, text, color);
     Json::Value reply;
     if (!inserted.empty()) {
-        reply["id"] = Json::Int64(inserted[0]["id"].as<std::int64_t>());
+        const auto messageId = inserted[0]["id"].as<std::int64_t>();
+        reply["id"] = Json::Int64(messageId);
+        exchangeChanged(id, inserted[0]["owner"].as<std::string>(),
+                        inserted[0]["partner"].as<std::string>(), user, messageId, !note);
         co_return json(reply, k201Created);
     }
 
@@ -136,7 +147,10 @@ public:
                 "INSERT INTO books(id, owner_id, turn_id, mode, invite, invite_until, create_operation_id)"
                 " VALUES(?1, ?2, ?2, 'friends', ?3, unixepoch() + 86400, ?4)"
                 " ON CONFLICT DO NOTHING RETURNING *", id, user, invite, operation);
-            if (!rows.empty()) co_return json(describeBook(rows[0], user), k201Created);
+            if (!rows.empty()) {
+                notifyBook(rows[0]);
+                co_return json(describeBook(rows[0], user), k201Created);
+            }
             const auto prior = co_await db()->execSqlCoro(
                 "SELECT * FROM books WHERE owner_id = ? AND create_operation_id = ?", user, operation);
             if (!prior.empty()) co_return json(describeBook(prior[0], user));
@@ -158,17 +172,24 @@ public:
             " AND invite_until > unixepoch() AND archived_at IS NULL"
             " AND (partner_id IS NULL OR partner_id = ?2) RETURNING *", invite, user);
         if (rows.empty()) throw Error(k404NotFound, "invite_unavailable");
+        notifyBook(rows[0]);
         co_return json(describeBook(rows[0], user));
     }
 
     Task<HttpResponsePtr> list(HttpRequestPtr request) {
         const auto user = guest(request);
         const auto rows = co_await db()->execSqlCoro(
-            "SELECT * FROM books WHERE owner_id = ?1 OR partner_id = ?1"
+            "SELECT b.*, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.book_id = b.id"
+            " AND m.guest_id <> ?1 AND m.kind = 'entry'), 0) AS latest_incoming"
+            " FROM books b WHERE owner_id = ?1 OR partner_id = ?1"
             " ORDER BY (archived_at IS NOT NULL), created_at DESC, id", user);
         Json::Value data;
         data["books"] = Json::Value(Json::arrayValue);
-        for (const auto &row : rows) data["books"].append(describeBook(row, user));
+        for (const auto &row : rows) {
+            auto book = describeBook(row, user);
+            book["latestIncomingEntryId"] = Json::Int64(row["latest_incoming"].as<std::int64_t>());
+            data["books"].append(std::move(book));
+        }
         co_return json(data);
     }
 
@@ -194,7 +215,7 @@ public:
         // Both candidates must still be queued when the INSERT executes.
         // The trigger reserves both candidates atomically with creating the book.
         const auto id = randomHex<16>();
-        co_await db()->execSqlCoro(
+        const auto made = co_await db()->execSqlCoro(
             "INSERT INTO books(id, owner_id, partner_id, turn_id, mode, mood)"
             " SELECT ?1, other.guest_id, mine.guest_id, other.guest_id, 'anonymous', mine.mood"
             " FROM match_queue mine JOIN match_queue other ON other.mood = mine.mood"
@@ -202,7 +223,8 @@ public:
             " WHERE mine.guest_id = ?2 AND mine.book_id IS NULL AND other.book_id IS NULL"
             " AND other.guest_id <> ?2 AND other.queued_at > unixepoch() - 900"
             " AND mine.queued_at > unixepoch() - 900 AND g.expires_at > unixepoch()"
-            " ORDER BY other.queued_at, other.guest_id LIMIT 1", id, user);
+            " ORDER BY other.queued_at, other.guest_id LIMIT 1 RETURNING *", id, user);
+        if (!made.empty()) notifyBook(made[0]);
         co_return co_await matchState(user);
     }
 
@@ -229,7 +251,7 @@ public:
         const auto book = co_await db()->execSqlCoro(memberBook, id, user);
         if (book.empty()) throw Error(k404NotFound, "book_not_found");
         const auto rows = co_await db()->execSqlCoro(
-            "SELECT id, guest_id, kind, body, color, created_at FROM messages"
+            "SELECT id, guest_id, kind, body, color, created_at, operation_id FROM messages"
             " WHERE book_id = ? AND id > ? ORDER BY id LIMIT 101", id, after);
         Json::Value data;
         data["book"] = describeBook(book[0], user);
@@ -242,6 +264,7 @@ public:
             after = row["id"].as<std::int64_t>();
             message["id"] = Json::Int64(after);
             message["mine"] = row["guest_id"].as<std::string>() == user;
+            if (message["mine"].asBool()) message["operationId"] = row["operation_id"].as<std::string>();
             message["kind"] = row["kind"].as<std::string>();
             message["body"] = row["body"].as<std::string>();
             message["color"] = row["color"].as<std::string>();
@@ -267,6 +290,7 @@ public:
             "UPDATE books SET archived_at = COALESCE(archived_at, unixepoch()), invite = NULL"
             " WHERE id = ?1 AND (owner_id = ?2 OR partner_id = ?2) RETURNING *", id, user);
         if (rows.empty()) throw Error(k404NotFound, "book_not_found");
+        notifyBook(rows[0]);
         co_return json(describeBook(rows[0], user));
     }
 };

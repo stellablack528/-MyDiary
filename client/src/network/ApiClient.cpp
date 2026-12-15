@@ -73,6 +73,15 @@ QUrl ApiClient::parseServer(const QString& address) {
   return url;
 }
 
+QNetworkRequest ApiClient::eventRequest() const {
+  auto address = m_server;
+  address.setScheme(address.scheme() == QStringLiteral("https") ? QStringLiteral("wss") : QStringLiteral("ws"));
+  address.setPath(QStringLiteral("/api/v1/exchange/events"));
+  QNetworkRequest request(address);
+  request.setRawHeader("Authorization", "Bearer " + m_guests[m_profile].token);
+  return request;
+}
+
 bool ApiClient::setServer(const QString& address) {
   const auto url = parseServer(address);
   if (url.isEmpty()) return false;
@@ -150,6 +159,7 @@ void ApiClient::ensureGuest(QObject* context, Handler handler) {
   }
   loadGuest(profile);
   if (signedIn()) {
+    emit credentialsChanged();
     handler({200, {}, {}});
     return;
   }
@@ -166,6 +176,7 @@ void ApiClient::ensureGuest(QObject* context, Handler handler) {
         } else {
           m_guests[profile] = {id, token.toLatin1()};
           result.data = {{QStringLiteral("saved"), saveGuest(profile)}};
+          if (m_profile == profile) emit credentialsChanged();
         }
       }
       if (target && m_profile == profile) handler(result);

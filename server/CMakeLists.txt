@@ -12,6 +12,7 @@ add_executable(soulharbor-server
   src/main.cpp
   src/controllers/AuthController.cpp
   src/controllers/ExchangeController.cpp
+  src/controllers/ExchangeEvents.cpp
   src/middleware/AuthFilter.cpp
 )
 target_include_directories(soulharbor-server PRIVATE src/common)

@@ -1,4 +1,5 @@
 #include "Api.h"
+#include "ExchangeEvents.h"
 
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -25,7 +26,13 @@ int main(int argc, char **argv) {
         if (filename.empty()) throw std::runtime_error("Configure the exchange SQLite filename");
         if (filename.is_relative()) filename = configPath.parent_path() / filename;
         fs::create_directories(filename.parent_path());
-        clientConfig["filename"] = filename.string();
+        // Drogon passes this value through a key-value connection string.
+        std::string connectionFilename = "'";
+        for (const char c : filename.string()) {
+            if (c == '\\' || c == '\'') connectionFilename += '\\';
+            connectionFilename += c;
+        }
+        clientConfig["filename"] = connectionFilename + "'";
 
         std::ifstream schemaFile(configPath.parent_path() / "schema.sql");
         if (!schemaFile) throw std::runtime_error("Cannot read schema.sql beside the config");
@@ -39,12 +46,15 @@ int main(int argc, char **argv) {
             throw std::runtime_error(sqlite3_errmsg(handle));
         }
         sqlite.reset();
+        // Allow Drogon to configure SQLite threading before it opens its pool.
+        if (sqlite3_shutdown() != SQLITE_OK) throw std::runtime_error("Cannot reset SQLite after schema setup");
 
         auto &server = app();
         server.loadConfigJson(config);
         registerAuthFilter();
         registerAuth();
         registerExchange();
+        registerExchangeEvents();
         server.setExceptionHandler([](const std::exception &error, const HttpRequestPtr &,
                                       std::function<void(const HttpResponsePtr &)> &&reply) {
             if (const auto *expected = dynamic_cast<const Error *>(&error)) {

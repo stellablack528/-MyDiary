@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Network)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Sql Network WebSockets)
 if(ANDROID AND Qt6_VERSION VERSION_GREATER_EQUAL "6.6")
   qt_policy(SET QTP0002 NEW)
 endif()
@@ -21,6 +21,10 @@ set(SOURCES
   src/models/DiaryEntry.h
   src/network/ApiClient.cpp
   src/network/ApiClient.h
+  src/network/ExchangeSocket.cpp
+  src/network/ExchangeSocket.h
+  src/network/SyncWorker.cpp
+  src/network/SyncWorker.h
   src/platform/FormFactor.h
   src/views/CalendarView.cpp
   src/views/CalendarView.h
@@ -65,7 +69,7 @@ qt_add_resources(soulharbor diary_art PREFIX "/diary" BASE "${CMAKE_CURRENT_SOUR
   assets/botanical.jpg assets/ocean.jpg assets/gingerbread.jpg assets/chevron.png assets/check.png
   assets/soulharbor.ico)
 
-target_link_libraries(soulharbor PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network)
+target_link_libraries(soulharbor PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network Qt6::WebSockets)
 
 if(ANDROID)
   set_target_properties(soulharbor PROPERTIES
@@ -96,4 +100,22 @@ else()
   set(SH_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../soul-harbor/data")
   string(REPLACE "\\" "/" SH_DATA_DIR "${SH_DATA_DIR}")
   target_compile_definitions(soulharbor PRIVATE SOUL_HARBOR_DATA_DIR="${SH_DATA_DIR}")
+endif()
+
+option(SOULHARBOR_BUILD_TESTS "Build the exchange sync integration test" OFF)
+if(SOULHARBOR_BUILD_TESTS AND NOT ANDROID)
+  add_executable(soulharbor-sync-test
+    tests/test_sync.cpp
+    src/database/Database.cpp
+    src/network/ApiClient.cpp
+    src/network/ExchangeSocket.cpp
+    src/network/SyncWorker.cpp
+  )
+  target_link_libraries(soulharbor-sync-test PRIVATE Qt6::Sql Qt6::Network Qt6::WebSockets)
+  if(WIN32)
+    target_link_libraries(soulharbor-sync-test PRIVATE crypt32)
+  endif()
+  if(MSVC)
+    target_compile_options(soulharbor-sync-test PRIVATE /utf-8)
+  endif()
 endif()

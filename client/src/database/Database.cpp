@@ -110,6 +110,17 @@ bool Database::migrate() {
       !ensureColumn("scrapbook_json", "scrapbook_json TEXT") ||
       !ensureColumn("mood_emoji", "mood_emoji TEXT NOT NULL DEFAULT ''") ||
       !ensureColumn("diary_paper", "diary_paper TEXT NOT NULL DEFAULT 'plain'") ||
+      !q.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS sync_outbox ("
+        " client_msg_id TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, guest_id TEXT NOT NULL,"
+        " book_id TEXT NOT NULL, note INTEGER NOT NULL, payload BLOB NOT NULL, created_at INTEGER NOT NULL,"
+        " revision INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending',"
+        " error TEXT NOT NULL DEFAULT '', server_id INTEGER NOT NULL DEFAULT 0,"
+        " next_attempt INTEGER NOT NULL DEFAULT 0)")) ||
+      !q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS sync_outbox_scope"
+        " ON sync_outbox(origin, guest_id, book_id, state)")) ||
+      !q.exec(QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS sync_outbox_pending_turn"
+        " ON sync_outbox(origin, guest_id, book_id) WHERE note = 0 AND state = 'pending'")) ||
       !q.exec(QStringLiteral("COMMIT"))) return rollback();
   return true;
 }

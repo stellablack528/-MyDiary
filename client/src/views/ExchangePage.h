@@ -1,8 +1,12 @@
 #pragma once
 
 #include "../network/ApiClient.h"
+#include "../network/ExchangeSocket.h"
+#include "../network/SyncWorker.h"
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
+#include <QSet>
 #include <QWidget>
 
 class QButtonGroup;
@@ -22,6 +26,10 @@ class ExchangePage final : public QWidget {
 public:
   explicit ExchangePage(QWidget* parent = nullptr);
   bool backToShelf();
+  bool hasUnread() const { return m_hasUnread; }
+
+signals:
+  void unreadChanged();
 
 protected:
   void showEvent(QShowEvent* event) override;
@@ -31,20 +39,24 @@ private:
     QString entry;
     QString note;
     int color = 0;
-    QJsonObject pendingEntry;
-    QJsonObject pendingNote;
   };
 
   using ResultHandler = std::function<void(const QJsonObject&)>;
   void resetContext();
   void refresh();
   void loadBooks();
+  void showBooks(const QJsonArray& books);
+  void onExchangeEvent(const QJsonObject& event);
+  void updateUnread();
+  void markRead();
+  QString accountKey() const;
   void checkMatch();
   void pollMessages();
   void applyMatch(const QJsonObject& data, bool open);
   void selectBook(const QString& id);
   void applyBook(const QJsonObject& book);
-  void addMessage(const QJsonObject& message);
+  QWidget* messageCard(const QJsonObject& message, const QString& delivery = {});
+  void renderOutbox();
   void updateControls();
   void chooseProfile(int profile);
   void setFeedback(const QString& text);
@@ -53,6 +65,10 @@ private:
   void send(bool note);
 
   ApiClient& m_api;
+  ExchangeSocket m_socket;
+  SyncWorker m_sync;
+  QElapsedTimer m_typingInterval;
+  QTimer m_typingExpiry;
   QButtonGroup* m_profiles = nullptr;
   QPushButton* m_activate = nullptr;
   QLabel* m_connection = nullptr;
@@ -67,10 +83,13 @@ private:
   QPushButton* m_match = nullptr;
   QLabel* m_bookTitle = nullptr;
   QLabel* m_bookStatus = nullptr;
+  QLabel* m_typingHint = nullptr;
   QPushButton* m_invite = nullptr;
   QPushButton* m_archive = nullptr;
   QScrollArea* m_letters = nullptr;
   QVBoxLayout* m_feed = nullptr;
+  QVBoxLayout* m_history = nullptr;
+  QVBoxLayout* m_outboxFeed = nullptr;
   QLabel* m_empty = nullptr;
   QPlainTextEdit* m_entry = nullptr;
   QPushButton* m_sendEntry = nullptr;
@@ -85,11 +104,19 @@ private:
   QString m_matchBook;
   int m_matchVersion = 0;
   qint64 m_cursor = 0;
+  qint64 m_lastIncomingInFeed = 0;
   int m_context = 0;
   int m_feedVersion = 0;
   bool m_loadingBooks = false;
   bool m_loadingFeed = false;
   bool m_loadingMatch = false;
+  bool m_feedDirty = false;
+  bool m_booksDirty = false;
+  bool m_pendingTurn = false;
+  bool m_hasUnread = false;
+  QHash<QString, qint64> m_latestEntry;
+  QHash<QString, qint64> m_readEntry;
+  QSet<qint64> m_displayedOwnMessages;
   bool m_actionBusy = false;
   bool m_linkOk = false;
   QHash<QString, Draft> m_drafts;

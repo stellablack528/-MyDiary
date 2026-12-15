@@ -6,7 +6,7 @@
 - 可切换留白、单横线、方格和点阵纸张。
 - 支持按日期解封的时间胶囊。
 - 手账工作台支持便签、贴纸、图片、绘制和 PNG 导出。
-- 心灵交换屋支持好友邀请码、按心情匿名匹配、轮流投递日记、彩色便利贴和归档。
+- 心灵交换屋支持好友邀请码、按心情匿名匹配、轮流投递日记、彩色便利贴和归档。WebSocket 提醒新信和书写状态，断网时可先把投递存入本地发件箱。
 
 ## 项目结构
 
@@ -17,19 +17,20 @@
 | `client/src/platform/` | 桌面和移动端的布局选择 |
 | `client/src/models/` | 日记数据模型 |
 | `client/src/database/` | 本地 SQLite 日记存储 |
-| `client/src/network/` | Qt Network 请求、访客会话和凭证存储 |
+| `client/src/network/` | HTTP 请求、WebSocket 连接、离线发件箱和访客会话 |
 | `client/src/views/` | 日记、手账、日历和交换屋界面 |
 | `server/src/controllers/` | 访客注册与交换日记接口 |
 | `server/src/middleware/` | Bearer Token 验证 |
 | `server/src/common/` | 服务端响应、限流和数据库访问工具 |
-| `server/tests/` | 联机接口集成测试 |
+| `server/tests/` | HTTP 和 WebSocket 集成测试 |
+| `client/tests/` | 弱网、进程重启和重复投递的集成测试 |
 | `scripts/` | Drogon 构建与安装脚本 |
 
 服务端的运行配置和 SQLite 建表脚本分别位于 `server/config.json` 和 `server/schema.sql`。
 
 ## 构建桌面版
 
-需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6 的 Widgets、Sql、Network 和 QSQLITE 驱动。配置时需要让 CMake 找到本机的 Qt 6 安装。
+需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6.5+ 的 Widgets、Sql、Network、WebSockets 和 QSQLITE 驱动。配置时需要让 CMake 找到本机的 Qt 6 安装。
 
 ```sh
 cmake -S client -B build -DCMAKE_BUILD_TYPE=Release
@@ -44,7 +45,7 @@ cmake --build build --config Release
 
 ## 构建 Android 测试版
 
-准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要 Android arm64-v8a kit。交换屋 HTTPS 联机需要对应 ABI 的 OpenSSL 3 动态库，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
+准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要带 Qt WebSockets 的 Android arm64-v8a kit。交换屋 HTTPS 联机需要对应 ABI 的 OpenSSL 3 动态库，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
 
 ```sh
 "$QT_ANDROID/bin/qt-cmake" -S client -B build-android -G Ninja \
@@ -75,7 +76,7 @@ cmake --build server/build --parallel
 ./server/build/soulharbor-server server/build/config.json
 ```
 
-默认监听 `0.0.0.0:8080`，交换数据存放在配置文件同目录的 `data/exchange.sqlite`。配置与 `schema.sql` 一起复制到构建目录。本机联调可通过 `http://127.0.0.1:8080` 连接。跨机器使用时，通过 HTTPS 反向代理接入，并将服务监听限制在代理可访问的网络范围。
+默认监听 `0.0.0.0:8080`，交换数据存放在配置文件同目录的 `data/exchange.sqlite`。配置与 `schema.sql` 一起复制到构建目录。本机联调可通过 `http://127.0.0.1:8080` 连接。跨机器使用时，通过 HTTPS 反向代理接入，并将服务监听限制在代理可访问的网络范围。代理需在 `/api/v1/exchange/events` 上透传 WebSocket Upgrade 和 Authorization 请求头。
 
 打开「心灵交换屋」，在「连接设置 → 服务器」填写地址。也可以在桌面端启动前设置 `SOUL_HARBOR_SERVER_URL`。远程地址使用 HTTPS，本机回环地址支持 HTTP。用 USB 调试或模拟器时，可以运行 `adb reverse tcp:8080 tcp:8080` 让 Android 客户端通过默认的回环地址连接开发机器上的服务端。
 
@@ -85,12 +86,25 @@ cmake --build server/build --parallel
 
 两个访客身份保存在本机，并按服务器地址区分。Windows 使用 DPAPI 保存访客凭证，Linux 使用仅当前用户可读写的文件。邀请码有效期为 24 小时，未匹配的队列位置有效期为 15 分钟。
 
-### 接口测试
+### 实时通知和离线发件箱
+
+- 投递、回合变更和历史记录由 HTTP 与 SQLite 处理。WebSocket 在提交成功后向各成员的客户端通知变更，客户端按消息游标拉取正文，这样重连后也能补收。服务端推送只包含交换本和消息元数据。书写提示为短时状态，未读信件的阅读进度保存在当前设备。
+- 点击投递后，客户端先把内容和唯一的 `client_msg_id` 写入本地 SQLite 的 `sync_outbox`，信纸上立即显示「待同步」。同一本按入队顺序补发，每条日记仍遵守服务端的回合规则。已加载过的交换本保留本地列表和回合快照，历史正文通过 HTTP 加载。
+- 网络错误和服务端临时故障触发带随机抖动的指数退避。重试把同一个 `client_msg_id` 作为 HTTP `operationId` 发送。服务端幂等回复后，客户端在读到权威历史时清理本地待确认记录。交换本归档或回合变化造成拒绝时，客户端保留正文并显示原因。
+- WebSocket 使用 Bearer 握手、带随机 nonce 的应用层 Ping/Pong 和退避重连。连接不可用时，打开交换屋仍可通过 HTTP 刷新。发件箱按服务地址和访客身份隔离，切换访客后，该访客的发件箱会在切回时继续同步。
+
+### 联机测试
 
 构建后可运行下面的测试。它会在本机启动临时服务，使用单独的数据库验证双人联机流程。
 
 ```sh
 python3 server/tests/test_exchange.py server/build/soulharbor-server
+# 实时接口测试需要 Python websockets 14+
+python3 server/tests/test_realtime.py server/build/soulharbor-server
+
+cmake -S client -B build -DSOULHARBOR_BUILD_TESTS=ON
+cmake --build build --target soulharbor-sync-test
+./build/soulharbor-sync-test server/build/soulharbor-server
 ```
 
 ### API
@@ -101,7 +115,8 @@ python3 server/tests/test_exchange.py server/build/soulharbor-server
 | GET | `/api/v1/time` | 获取 UTC 毫秒时间戳 `utcMs` |
 | POST | `/api/v1/exchange/create` | 创建好友本，接受可选的 `operationId` |
 | POST | `/api/v1/exchange/join` | 用请求中的 `code` 加入好友本 |
-| GET | `/api/v1/exchange/books` | 列出当前访客参与的交换本 |
+| GET | `/api/v1/exchange/books` | 列出交换本和每本最新的对方日记 ID |
+| WS | `/api/v1/exchange/events` | 接收 `changed` 通知和 `typing` 提示 |
 | POST / GET / DELETE | `/api/v1/exchange/match` | 按 `mood` 排队、查看状态、取消等待 |
 | POST | `/api/v1/exchange/{id}/entries` | 投递 `body`，并推进回合 |
 | GET | `/api/v1/exchange/{id}/messages?after=0` | 读取日记和便利贴，下一页使用返回的 `cursor` |

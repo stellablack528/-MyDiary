@@ -6,10 +6,12 @@
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -22,10 +24,13 @@
 #include <QScrollBar>
 #include <QScroller>
 #include <QShowEvent>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QUuid>
+
+#include <utility>
 #include <QVBoxLayout>
 
 namespace {
@@ -66,7 +71,7 @@ QString bookName(const QJsonObject& book) {
 } // namespace
 
 ExchangePage::ExchangePage(QWidget* parent)
-  : QWidget(parent), m_api(ApiClient::instance()) {
+  : QWidget(parent), m_api(ApiClient::instance()), m_socket(m_api), m_sync(m_api) {
   const bool compact = FormFactor::compact();
   setObjectName(QStringLiteral("exchangePage"));
   auto* layout = new QVBoxLayout(this);
@@ -234,6 +239,13 @@ ExchangePage::ExchangePage(QWidget* parent)
   m_bookStatus->setWordWrap(true);
   headings->addWidget(m_bookTitle);
   headings->addWidget(m_bookStatus);
+  m_typingHint = label(QStringLiteral("对方正在信纸上书写…"), "exchangeTyping");
+  m_typingHint->setWordWrap(true);
+  m_typingHint->hide();
+  headings->addWidget(m_typingHint);
+  m_typingExpiry.setSingleShot(true);
+  m_typingExpiry.setInterval(5500);
+  connect(&m_typingExpiry, &QTimer::timeout, m_typingHint, &QWidget::hide);
   header->addLayout(headings, 1);
   m_invite = button(QStringLiteral("复制邀请码"), "exchangeInvite");
   m_archive = button(QStringLiteral("合上本子"), "exchangeArchive");
@@ -271,6 +283,12 @@ ExchangePage::ExchangePage(QWidget* parent)
   m_empty->setAlignment(Qt::AlignCenter);
   m_empty->setWordWrap(true);
   m_feed->addWidget(m_empty);
+  m_history = new QVBoxLayout;
+  m_outboxFeed = new QVBoxLayout;
+  m_history->setSpacing(8);
+  m_outboxFeed->setSpacing(8);
+  m_feed->addLayout(m_history);
+  m_feed->addLayout(m_outboxFeed);
   m_letters->setWidget(letterSheet);
   if (compact) QScroller::grabGesture(m_letters->viewport(), QScroller::TouchGesture);
   reading->addWidget(m_letters, 1);
@@ -286,7 +304,15 @@ ExchangePage::ExchangePage(QWidget* parent)
   entryRow->addWidget(m_entry, 1);
   entryRow->addWidget(m_sendEntry, 0, Qt::AlignBottom);
   reading->addLayout(entryRow);
-  connect(m_entry, &QPlainTextEdit::textChanged, this, &ExchangePage::updateControls);
+  connect(m_entry, &QPlainTextEdit::textChanged, this, [this] {
+    updateControls();
+    if (isVisible() && m_entry->hasFocus() && !m_bookId.isEmpty() && !m_entry->isReadOnly() &&
+        m_socket.connected() && !m_entry->toPlainText().trimmed().isEmpty() &&
+        (!m_typingInterval.isValid() || m_typingInterval.elapsed() >= 1800)) {
+      m_typingInterval.start();
+      m_socket.typing(m_bookId);
+    }
+  });
   connect(m_sendEntry, &QPushButton::clicked, this, [this] { send(false); });
 
   auto* noteRow = new QHBoxLayout;
@@ -330,15 +356,46 @@ ExchangePage::ExchangePage(QWidget* parent)
   m_feedback->setWordWrap(true);
   layout->addWidget(m_feedback);
   connect(&m_api, &ApiClient::contextChanged, this, &ExchangePage::resetContext);
+  connect(&m_socket, &ExchangeSocket::availabilityChanged, this, [this](bool online) {
+    if (online) {
+      m_sync.networkRestored();
+      if (m_loadingBooks) m_booksDirty = true;
+      loadBooks();
+      if (m_loadingFeed) m_feedDirty = true;
+      refresh();
+    } else {
+      m_typingHint->hide();
+    }
+    updateControls();
+  });
+  connect(&m_socket, &ExchangeSocket::eventReceived, this, &ExchangePage::onExchangeEvent);
+  connect(&m_sync, &SyncWorker::changed, this, [this](const QString& book) {
+    if (book == m_bookId) renderOutbox();
+  });
+  connect(&m_sync, &SyncWorker::delivered, this, [this](const QString& book, bool note) {
+    if (book != m_bookId) return;
+    setFeedback(note ? QStringLiteral("已贴上便利贴。") : QStringLiteral("日记已投递。"));
+    if (m_loadingFeed) m_feedDirty = true;
+    else pollMessages();
+  });
+  connect(&m_sync, &SyncWorker::storageError, this, [this] {
+    setFeedback(QStringLiteral("本地发件箱暂时无法更新，请检查日记数据目录。"));
+  });
   auto* timer = new QTimer(this);
   timer->setInterval(3200);
-  connect(timer, &QTimer::timeout, this, &ExchangePage::refresh);
+  connect(timer, &QTimer::timeout, this, [this] {
+    if (!m_socket.connected()) refresh();
+    else if (isVisible() && m_matchState == QStringLiteral("queued")) checkMatch();
+  });
   timer->start();
   resetContext();
 }
 
 void ExchangePage::showEvent(QShowEvent* event) {
   QWidget::showEvent(event);
+  if (!m_compactWorkspace && m_bookId.isEmpty() && m_books->count())
+    m_books->setCurrentRow(0);
+  markRead();
   refresh();
 }
 
@@ -351,6 +408,9 @@ bool ExchangePage::backToShelf() {
 void ExchangePage::resetContext() {
   ++m_context;
   m_actionBusy = m_loadingBooks = m_loadingFeed = m_loadingMatch = m_linkOk = false;
+  m_feedDirty = m_booksDirty = false;
+  m_latestEntry.clear();
+  m_readEntry.clear();
   m_profiles->button(m_api.profile())->setChecked(true);
   m_bookList = {};
   m_matchState.clear();
@@ -359,6 +419,11 @@ void ExchangePage::resetContext() {
   m_code->clear();
   selectBook({});
   setFeedback({});
+  if (m_api.signedIn()) {
+    const auto cache = QSettings().value(accountKey() + QStringLiteral("/books")).toByteArray();
+    showBooks(QJsonDocument::fromJson(cache).array());
+  }
+  updateUnread();
   updateControls();
   refresh();
 }
@@ -391,7 +456,7 @@ void ExchangePage::refresh() {
 }
 
 void ExchangePage::loadBooks() {
-  if (m_loadingBooks) return;
+  if (m_loadingBooks || !m_api.signedIn()) return;
   m_loadingBooks = true;
   const int context = m_context;
   const auto requestId = m_bookId;
@@ -399,6 +464,8 @@ void ExchangePage::loadBooks() {
     [this, context, requestId](const ApiClient::Reply& reply) {
       if (context != m_context) return;
       m_loadingBooks = false;
+      if (std::exchange(m_booksDirty, false))
+        QTimer::singleShot(0, this, &ExchangePage::loadBooks);
       m_linkOk = reply.ok();
       if (!reply.ok()) {
         setFeedback(ApiClient::messageFor(reply));
@@ -406,28 +473,10 @@ void ExchangePage::loadBooks() {
         return;
       }
 
-      auto books = reply.data.value(QStringLiteral("books")).toArray();
-      if (books != m_bookList) {
-        m_bookList = books;
-        QSignalBlocker block(m_books);
-        m_books->clear();
-        for (const auto& value : books) {
-          const auto book = value.toObject();
-          const auto id = book.value(QStringLiteral("id")).toString();
-          const auto title = bookName(book);
-          const bool archived = book.value(QStringLiteral("state")).toString() == QStringLiteral("archived");
-          const auto name = archived ? QStringLiteral("已合上")
-            : book.value(QStringLiteral("mode")).toString() == QStringLiteral("anonymous")
-              ? QStringLiteral("匿名本") : QStringLiteral("好友本");
-          auto* item = new QListWidgetItem(name + QStringLiteral(" · ") + id.right(6), m_books);
-          item->setData(Qt::UserRole, id);
-          item->setToolTip(title + (archived ? QStringLiteral(" · 已合上") : QString()));
-          if (m_bookId == id) m_books->setCurrentItem(item);
-        }
-      }
-      if (!m_compactWorkspace && m_bookId.isEmpty() && m_books->count()) {
-        m_books->setCurrentRow(0);
-      }
+      const auto books = reply.data.value(QStringLiteral("books")).toArray();
+      QSettings().setValue(accountKey() + QStringLiteral("/books"),
+                          QJsonDocument(books).toJson(QJsonDocument::Compact));
+      showBooks(books);
       // A newer send/join can update the open book while a list request is in flight.
       // The message feed supplies the live state for the book being read.
       if (requestId == m_bookId && m_book.isEmpty()) {
@@ -438,6 +487,86 @@ void ExchangePage::loadBooks() {
       }
       updateControls();
     });
+}
+
+QString ExchangePage::accountKey() const {
+  const auto host = QCryptographicHash::hash(m_api.server().toEncoded(), QCryptographicHash::Sha256).toHex();
+  return QStringLiteral("exchange/account/%1/%2").arg(QString::fromLatin1(host), m_api.guestId());
+}
+
+void ExchangePage::showBooks(const QJsonArray& books) {
+  if (books != m_bookList) {
+    m_bookList = books;
+    const QSignalBlocker block(m_books);
+    m_books->clear();
+    QSettings settings;
+    const auto key = accountKey() + QStringLiteral("/read/");
+    for (const auto& value : books) {
+      const auto book = value.toObject();
+      const auto id = book.value("id").toString();
+      const auto incoming = book.value("latestIncomingEntryId").toInteger();
+      m_latestEntry[id] = qMax(m_latestEntry.value(id), incoming);
+      if (!m_readEntry.contains(id)) m_readEntry[id] = settings.value(key + id).toLongLong();
+      const bool archived = book.value("state").toString() == "archived";
+      const auto name = archived ? QStringLiteral("已合上")
+        : book.value("mode").toString() == "anonymous" ? QStringLiteral("匿名本") : QStringLiteral("好友本");
+      auto* item = new QListWidgetItem(name + QStringLiteral(" · ") + id.right(6), m_books);
+      item->setData(Qt::UserRole, id);
+      item->setToolTip(bookName(book));
+      if (m_bookId == id) m_books->setCurrentItem(item);
+    }
+  }
+  if (!m_compactWorkspace && m_bookId.isEmpty() && m_books->count() && isVisible())
+    m_books->setCurrentRow(0);
+  updateUnread();
+}
+
+void ExchangePage::updateUnread() {
+  bool unread = false;
+  for (int i = 0; i < m_books->count(); ++i) {
+    auto* item = m_books->item(i);
+    const auto id = item->data(Qt::UserRole).toString();
+    const bool hasNew = m_latestEntry.value(id) > m_readEntry.value(id);
+    item->setIcon(hasNew ? Theme::icon(Theme::Icon::Dot, QColor("#b44d44"), 12) : QIcon());
+    unread |= hasNew;
+  }
+  if (m_hasUnread != unread) {
+    m_hasUnread = unread;
+    emit unreadChanged();
+  }
+}
+
+void ExchangePage::markRead() {
+  if (!isVisible() || m_bookId.isEmpty() || m_lastIncomingInFeed <= m_readEntry.value(m_bookId)) return;
+  m_readEntry[m_bookId] = m_lastIncomingInFeed;
+  QSettings().setValue(accountKey() + QStringLiteral("/read/") + m_bookId, m_lastIncomingInFeed);
+  updateUnread();
+}
+
+void ExchangePage::onExchangeEvent(const QJsonObject& event) {
+  const auto book = event.value("bookId").toString();
+  if (event.value("type").toString() == "typing") {
+    if (isVisible() && book == m_bookId) {
+      m_typingHint->show();
+      m_typingExpiry.start();
+    }
+    return;
+  }
+  if (event.value("incoming").toBool() && event.value("kind").toString() == "entry") {
+    m_latestEntry[book] = qMax(m_latestEntry.value(book), event.value("messageId").toInteger());
+    if (book == m_bookId) {
+      m_typingHint->hide();
+      m_typingExpiry.stop();
+    }
+    updateUnread();
+  }
+  if (m_loadingBooks) m_booksDirty = true;
+  else loadBooks();
+  if (isVisible()) checkMatch();
+  if (book == m_bookId) {
+    if (m_loadingFeed) m_feedDirty = true;
+    else pollMessages();
+  }
 }
 
 void ExchangePage::checkMatch() {
@@ -485,15 +614,25 @@ void ExchangePage::selectBook(const QString& id) {
   m_bookId = id;
   m_draftKey = id.isEmpty() ? QString() : m_api.guestId() + u'/' + id;
   m_draft = m_drafts.value(m_draftKey);
-  m_entry->setPlainText(m_draft.entry);
+  {
+    const QSignalBlocker block(m_entry);
+    m_entry->setPlainText(m_draft.entry);
+  }
   m_note->setText(m_draft.note);
   m_color->setCurrentIndex(m_draft.color);
-  m_cursor = 0;
-  m_loadingFeed = false;
+  m_cursor = m_lastIncomingInFeed = 0;
+  m_displayedOwnMessages.clear();
+  m_loadingFeed = m_feedDirty = false;
   ++m_feedVersion;
+  m_typingHint->hide();
+  m_typingExpiry.stop();
+  m_typingInterval.invalidate();
   m_book = {};
-  while (m_feed->count() > 1) {
-    auto* item = m_feed->takeAt(1);
+  for (const auto& entry : m_bookList) {
+    if (entry.toObject().value("id").toString() == id) m_book = entry.toObject();
+  }
+  while (m_history->count() > 0) {
+    auto* item = m_history->takeAt(0);
     delete item->widget();
     delete item;
   }
@@ -506,13 +645,23 @@ void ExchangePage::selectBook(const QString& id) {
       break;
     }
   }
-  updateControls();
+  renderOutbox();
   pollMessages();
 }
 
 void ExchangePage::applyBook(const QJsonObject& book) {
   if (book.value(QStringLiteral("id")).toString() != m_bookId) return;
   m_book = book;
+  for (qsizetype i = 0; i < m_bookList.size(); ++i) {
+    const auto previous = m_bookList.at(i).toObject();
+    if (previous.value("id").toString() != m_bookId) continue;
+    auto cached = book;
+    cached.insert("latestIncomingEntryId", previous.value("latestIncomingEntryId"));
+    m_bookList.replace(i, cached);
+    QSettings().setValue(accountKey() + QStringLiteral("/books"),
+                        QJsonDocument(m_bookList).toJson(QJsonDocument::Compact));
+    break;
+  }
   updateControls();
 }
 
@@ -524,27 +673,40 @@ void ExchangePage::pollMessages() {
   m_api.request("GET", path, {}, this, [this, version](const ApiClient::Reply& reply) {
     if (version != m_feedVersion) return;
     m_loadingFeed = false;
+    const bool refreshAgain = std::exchange(m_feedDirty, false);
     if (!reply.ok()) {
       setFeedback(ApiClient::messageFor(reply));
+      if (refreshAgain) QTimer::singleShot(0, this, &ExchangePage::pollMessages);
       return;
     }
     const auto entries = reply.data.value(QStringLiteral("messages")).toArray();
     auto* bar = m_letters->verticalScrollBar();
     const bool atEnd = bar->maximum() - bar->value() < 24;
-    for (const auto& entry : entries) addMessage(entry.toObject());
+    for (const auto& entry : entries) {
+      const auto message = entry.toObject();
+      const auto id = message.value("id").toInteger();
+      m_history->addWidget(messageCard(message));
+      if (message.value("mine").toBool()) {
+        m_displayedOwnMessages.insert(id);
+        m_sync.observe(m_bookId, message.value("operationId").toString(), id);
+      } else if (message.value("kind").toString() == "entry") {
+        m_lastIncomingInFeed = qMax(m_lastIncomingInFeed, id);
+      }
+    }
+    markRead();
+    renderOutbox();
     m_cursor = reply.data.value(QStringLiteral("cursor")).toInteger(m_cursor);
     applyBook(reply.data.value(QStringLiteral("book")).toObject());
     if (atEnd && !entries.isEmpty()) {
       QTimer::singleShot(0, this, [bar] { bar->setValue(bar->maximum()); });
     }
-    if (reply.data.value(QStringLiteral("hasMore")).toBool()) {
+    if (refreshAgain || reply.data.value(QStringLiteral("hasMore")).toBool()) {
       QTimer::singleShot(0, this, &ExchangePage::pollMessages);
     }
   });
 }
 
-void ExchangePage::addMessage(const QJsonObject& message) {
-  m_empty->hide();
+QWidget* ExchangePage::messageCard(const QJsonObject& message, const QString& delivery) {
   const bool mine = message.value(QStringLiteral("mine")).toBool();
   const bool note = message.value(QStringLiteral("kind")).toString() == QStringLiteral("note");
   auto* line = new QWidget;
@@ -561,7 +723,7 @@ void ExchangePage::addMessage(const QJsonObject& message) {
   const auto timestamp = QDateTime::fromSecsSinceEpoch(
     message.value(QStringLiteral("createdAt")).toInteger()).toString(QStringLiteral("MM-dd HH:mm"));
   auto* from = label((mine ? QStringLiteral("我") : QStringLiteral("对方")) +
-    (note ? QStringLiteral(" · 便利贴 · ") : QStringLiteral(" · ")) + timestamp, "exchangeMeta");
+    (note ? QStringLiteral(" · 便利贴 · ") : QStringLiteral(" · ")) + timestamp + delivery, "exchangeMeta");
   auto* text = label(message.value(QStringLiteral("body")).toString(), "exchangeLetterBody");
   text->setTextInteractionFlags(Qt::TextSelectableByMouse);
   text->setWordWrap(true);
@@ -570,7 +732,59 @@ void ExchangePage::addMessage(const QJsonObject& message) {
   if (mine) row->addStretch(1);
   row->addWidget(letter, 4);
   if (!mine) row->addStretch(1);
-  m_feed->addWidget(line);
+  return line;
+}
+
+void ExchangePage::renderOutbox() {
+  while (m_outboxFeed->count() > 0) {
+    auto* item = m_outboxFeed->takeAt(0);
+    delete item->widget();
+    delete item;
+  }
+  const auto items = m_sync.items(m_bookId);
+  m_pendingTurn = false;
+  for (const auto& item : items) {
+    if (item.serverId > 0 && m_displayedOwnMessages.contains(item.serverId)) {
+      m_sync.observe(m_bookId, item.id, item.serverId);
+      continue;
+    }
+    const bool rejected = item.state == "rejected";
+    m_pendingTurn |= !item.note && !rejected;
+    auto message = item.data;
+    message.insert("mine", true);
+    message.insert("kind", item.note ? "note" : "entry");
+    message.insert("createdAt", item.createdAt / 1000);
+    const auto status = rejected ? QStringLiteral(" · 未能投递") :
+      item.state == "sent" ? QStringLiteral(" · 已投递") : QStringLiteral(" · 待同步");
+    auto* card = messageCard(message, status);
+    if (rejected) {
+      auto* letter = card->findChild<QFrame*>(item.note ? "exchangeSticky" : "exchangeLetter");
+      auto* reason = label(ApiClient::messageFor({0, {}, item.error}), "exchangeDeliveryError");
+      reason->setWordWrap(true);
+      letter->layout()->addWidget(reason);
+      auto* restore = button(QStringLiteral("复制正文"));
+      letter->layout()->addWidget(restore);
+      connect(restore, &QPushButton::clicked, this, [this, item] {
+        QApplication::clipboard()->setText(item.data.value("body").toString());
+        setFeedback(QStringLiteral("正文已复制，可以粘贴到其他日记里。"));
+      });
+      auto* discard = button(QStringLiteral("移出发件箱"));
+      letter->layout()->addWidget(discard);
+      connect(discard, &QPushButton::clicked, this, [this, item] {
+        if (QMessageBox::question(this, QStringLiteral("移出发件箱"),
+              QStringLiteral("移出后，这封未投递的内容将从本地删除。"),
+              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+        if (!m_sync.discardRejected(item.id)) {
+          setFeedback(QStringLiteral("暂时无法更新本地发件箱。"));
+          return;
+        }
+        QTimer::singleShot(0, this, &ExchangePage::renderOutbox);
+      });
+    }
+    m_outboxFeed->addWidget(card);
+  }
+  m_empty->setVisible(m_history->count() == 0 && m_outboxFeed->count() == 0);
+  updateControls();
 }
 
 void ExchangePage::updateControls() {
@@ -579,10 +793,11 @@ void ExchangePage::updateControls() {
   const auto state = m_book.value(QStringLiteral("state")).toString();
   const auto invite = m_book.value(QStringLiteral("invite")).toString();
   const bool active = state == QStringLiteral("active");
-  const bool myTurn = m_book.value(QStringLiteral("myTurn")).toBool();
+  const bool myTurn = m_book.value(QStringLiteral("myTurn")).toBool() && !m_pendingTurn;
   const bool queued = m_matchState == QStringLiteral("queued");
   const bool matched = m_matchState == QStringLiteral("matched");
-  m_connection->setText(!signedIn ? QString() : m_linkOk ? QStringLiteral("已连接") : QStringLiteral("待连接"));
+  m_connection->setText(!signedIn ? QString() : m_socket.connected() ? QStringLiteral("实时连接") :
+    m_linkOk ? QStringLiteral("普通连接") : QStringLiteral("待连接"));
   m_connection->setVisible(signedIn);
   m_activate->setVisible(!signedIn);
   m_activate->setEnabled(!m_actionBusy);
@@ -604,7 +819,8 @@ void ExchangePage::updateControls() {
     else if (m_book.value(QStringLiteral("inviteExpired")).toBool()) detail = QStringLiteral("邀请码已过期");
     else detail = QStringLiteral("等待好友加入");
   } else if (active) {
-    detail = myTurn ? QStringLiteral("轮到你投递日记") : QStringLiteral("等对方投递日记");
+    detail = m_pendingTurn ? QStringLiteral("发件箱有一封日记") :
+      myTurn ? QStringLiteral("轮到你投递日记") : QStringLiteral("等对方投递日记");
   } else if (state == QStringLiteral("archived")) {
     detail = QStringLiteral("已合上 · 可回看");
   } else if (!m_bookId.isEmpty()) {
@@ -649,7 +865,7 @@ void ExchangePage::action(const QByteArray& method, const QString& suffix, const
 }
 
 void ExchangePage::send(bool note) {
-  if (m_actionBusy || m_bookId.isEmpty()) return;
+  if (m_actionBusy || m_bookId.isEmpty() || (note ? m_note->isReadOnly() : m_entry->isReadOnly())) return;
   const auto body = (note ? m_note->text() : m_entry->toPlainText()).trimmed();
   if (body.isEmpty()) return;
   if (body.toUtf8().size() > (note ? 480 : 20000)) {
@@ -661,28 +877,13 @@ void ExchangePage::send(bool note) {
     data.insert(QStringLiteral("bookId"), m_bookId);
     data.insert(QStringLiteral("color"), QJsonValue::fromVariant(m_color->currentData()));
   }
-  auto& previous = note ? m_draft.pendingNote : m_draft.pendingEntry;
-  auto lastData = previous;
-  const auto operation = lastData.take(QStringLiteral("operationId"));
-  data.insert(QStringLiteral("operationId"), lastData == data && operation.isString() ? operation
-    : QJsonValue(QUuid::createUuid().toString(QUuid::Id128)));
-  previous = data;
-  const int version = m_feedVersion;
-  action("POST", note ? QStringLiteral("/notes") : QStringLiteral("/") + m_bookId + QStringLiteral("/entries"),
-    data, [this, note, version](const QJsonObject&) {
-      if (m_feedVersion != version) return;
-      if (note) {
-        m_draft.pendingNote = {};
-        m_note->clear();
-      } else {
-        m_draft.pendingEntry = {};
-        m_entry->clear();
-        m_book.insert(QStringLiteral("myTurn"), false);
-      }
-      ++m_feedVersion;
-      m_loadingFeed = false;
-      setFeedback(note ? QStringLiteral("已贴上便利贴。") : QStringLiteral("日记已投递。"));
-      auto* bar = m_letters->verticalScrollBar();
-      bar->setValue(bar->maximum());
-    });
+  if (!m_sync.enqueue(m_bookId, note, data)) {
+    setFeedback(QStringLiteral("无法写入本地发件箱，正文仍在编辑框里。"));
+    return;
+  }
+  if (note) m_note->clear();
+  else m_entry->clear();
+  setFeedback(QStringLiteral("已存入发件箱，将自动投递。"));
+  auto* bar = m_letters->verticalScrollBar();
+  QTimer::singleShot(0, this, [bar] { bar->setValue(bar->maximum()); });
 }

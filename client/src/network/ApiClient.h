@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkRequest>
 #include <QObject>
 #include <QUrl>
 #include <array>
@@ -20,6 +21,7 @@ public:
 
   static ApiClient& instance();
   QUrl server() const { return m_server; }
+  QNetworkRequest eventRequest() const;
   bool setServer(const QString& address);
   int profile() const { return m_profile; }
   QString guestId() const { return m_guests[m_profile].id; }
@@ -33,6 +35,7 @@ public:
 
 signals:
   void contextChanged();
+  void credentialsChanged();
 
 private:
   struct Guest { QString id; QByteArray token; };

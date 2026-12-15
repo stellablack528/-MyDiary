@@ -3,6 +3,7 @@
   "app": {
     "threads_num": 2,
     "client_max_body_size": "64K",
+    "client_max_websocket_message_size": "4K",
     "log": { "log_level": "WARN" }
   },
   "db_clients": [{

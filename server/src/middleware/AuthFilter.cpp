@@ -14,9 +14,10 @@ public:
         }
         const auto hash = tokenHash(std::string_view(header).substr(7));
         const auto rows = co_await db()->execSqlCoro(
-            "SELECT id FROM guests WHERE token_hash = ? AND expires_at > unixepoch()", hash);
+            "SELECT id, expires_at FROM guests WHERE token_hash = ? AND expires_at > unixepoch()", hash);
         if (rows.empty()) co_return problem(k401Unauthorized, "invalid_token");
         request->attributes()->insert("guestId", rows[0]["id"].as<std::string>());
+        request->attributes()->insert("guestExpires", rows[0]["expires_at"].as<std::int64_t>());
         co_return HttpResponsePtr{};
     }
 };

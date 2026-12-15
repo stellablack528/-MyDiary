@@ -40,6 +40,7 @@
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
 #include <QSettings>
 #include <QScrollArea>
@@ -689,6 +690,7 @@ void MainWindow::buildScrapbookPage() {
 void MainWindow::buildExchangePage() {
   m_exchangePage = new ExchangePage;
   m_stack->addWidget(m_exchangePage);
+  connect(m_exchangePage, &ExchangePage::unreadChanged, this, &MainWindow::updateThemeIcons);
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
@@ -1054,6 +1056,19 @@ void MainWindow::updateThemeIcons() {
     m_localDot->setPixmap(Theme::icon(Theme::Icon::Dot, pal.accent, 11).pixmap(QSize(11, 11), devicePixelRatioF()));
   const Theme::Icon marks[] = {Theme::Icon::Journal, Theme::Icon::Letter, Theme::Icon::Scrapbook, Theme::Icon::Exchange};
   for (int i = 0; i < 4; ++i) m_navGroup->button(i)->setIcon(Theme::icon(marks[i], pal.navInk, 19));
+  auto* exchange = m_navGroup->button(3);
+  const bool unread = m_exchangePage->hasUnread();
+  exchange->setAccessibleDescription(unread ? QStringLiteral("有未读交换日记") : QString());
+  if (unread) {
+    auto pixmap = exchange->icon().pixmap(QSize(19, 19), devicePixelRatioF());
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor("#b44d44"));
+    painter.drawEllipse(QRectF(13, 0, 6, 6));
+    painter.end();
+    exchange->setIcon(QIcon(pixmap));
+  }
   auto* search = m_search->findChild<QAction*>(QStringLiteral("searchIcon"));
   if (search) search->setIcon(Theme::icon(Theme::Icon::Search, pal.muted, 18));
 }
