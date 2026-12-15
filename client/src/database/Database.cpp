@@ -32,6 +32,11 @@ void Database::refreshToday() {
   m_today = QDateTime::currentDateTime().toTimeZone(tz).toString(QStringLiteral("yyyy-MM-dd"));
 }
 
+QString Database::today() {
+  refreshToday();
+  return m_today;
+}
+
 static QString nowIso() {
   return QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 }
@@ -122,6 +127,14 @@ bool Database::migrate() {
         " ON sync_outbox(origin, guest_id, book_id, state)")) ||
       !q.exec(QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS sync_outbox_pending_turn"
         " ON sync_outbox(origin, guest_id, book_id) WHERE note = 0 AND state = 'pending'")) ||
+      !q.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS capsule_replies ("
+        " capsule_id TEXT PRIMARY KEY REFERENCES entries(id),"
+        " body TEXT NOT NULL, mood_emoji TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " revision INTEGER NOT NULL DEFAULT 1)")) ||
+      !q.exec(QStringLiteral(
+        "CREATE TRIGGER IF NOT EXISTS delete_capsule_reply AFTER DELETE ON entries"
+        " BEGIN DELETE FROM capsule_replies WHERE capsule_id = OLD.id; END")) ||
       !q.exec(QStringLiteral("COMMIT"))) return rollback();
   return true;
 }
@@ -158,6 +171,7 @@ DiaryEntry Database::rowToEntry(QSqlQuery& q) const {
 }
 
 QVector<DiaryEntry> Database::listEntries() {
+  refreshToday();
   QVector<DiaryEntry> out;
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
@@ -171,6 +185,7 @@ QVector<DiaryEntry> Database::listEntries() {
 }
 
 QVector<DiaryEntry> Database::search(const QString& query) {
+  refreshToday();
   QVector<DiaryEntry> out;
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
@@ -188,6 +203,7 @@ QVector<DiaryEntry> Database::search(const QString& query) {
 }
 
 DiaryEntry Database::getEntry(const QString& id) {
+  refreshToday();
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("SELECT * FROM entries WHERE id = ?"));
   q.addBindValue(id);
@@ -196,6 +212,7 @@ DiaryEntry Database::getEntry(const QString& id) {
 }
 
 DiaryEntry Database::firstEntryOn(const QString& date) {
+  refreshToday();
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("SELECT * FROM entries WHERE date = ? ORDER BY created_at DESC, id DESC LIMIT 1"));
   q.addBindValue(date);
@@ -289,6 +306,64 @@ bool Database::deleteEntry(const QString& id, int revision) {
   q.addBindValue(revision);
   if (!q.exec()) { m_lastError = q.lastError().text(); return false; }
   return q.numRowsAffected() > 0;
+}
+
+bool Database::getCapsuleReply(const QString& capsuleId, CapsuleReply& reply) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+    "SELECT r.body, r.mood_emoji, r.created_at, r.revision FROM capsule_replies r"
+    " JOIN entries e ON e.id = r.capsule_id WHERE e.id = ?"
+    " AND length(e.unlock_on) > 0 AND length(e.opened_at) > 0"));
+  q.addBindValue(capsuleId);
+  if (!q.exec()) {
+    m_lastError = q.lastError().text();
+    return false;
+  }
+  reply = {};
+  if (q.next())
+    reply = {q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toInt()};
+  return true;
+}
+
+bool Database::saveCapsuleReply(const QString& capsuleId, CapsuleReply& reply) {
+  if (reply.body.trimmed().isEmpty() || reply.body.size() > 50000 || reply.moodEmoji.size() > 64) {
+    m_lastError = QStringLiteral("请写入 1 到 50,000 字的回信。");
+    return false;
+  }
+
+  QSqlQuery q(m_db);
+  const QString createdAt = reply.revision ? reply.createdAt : nowIso();
+  if (!reply.revision) {
+    q.prepare(QStringLiteral(
+      "INSERT INTO capsule_replies(capsule_id, body, mood_emoji, created_at)"
+      " SELECT id, ?, ?, ? FROM entries WHERE id = ?"
+      " AND length(unlock_on) > 0 AND length(opened_at) > 0"
+      " ON CONFLICT(capsule_id) DO NOTHING"));
+    q.addBindValue(reply.body);
+    q.addBindValue(nnStr(reply.moodEmoji));
+    q.addBindValue(createdAt);
+    q.addBindValue(capsuleId);
+  } else {
+    q.prepare(QStringLiteral(
+      "UPDATE capsule_replies SET body = ?, mood_emoji = ?, revision = revision + 1"
+      " WHERE capsule_id = ? AND revision = ? AND EXISTS (SELECT 1 FROM entries"
+      " WHERE id = capsule_id AND length(unlock_on) > 0 AND length(opened_at) > 0)"));
+    q.addBindValue(reply.body);
+    q.addBindValue(nnStr(reply.moodEmoji));
+    q.addBindValue(capsuleId);
+    q.addBindValue(reply.revision);
+  }
+  if (!q.exec()) {
+    m_lastError = q.lastError().text();
+    return false;
+  }
+  if (q.numRowsAffected() != 1) {
+    m_lastError = QStringLiteral("原信当前不可回信，或回信已在另一个窗口修改。");
+    return false;
+  }
+  reply.createdAt = createdAt;
+  ++reply.revision;
+  return true;
 }
 
 bool Database::openCapsule(const QString& id, const QDateTime& verifiedUtc, const QString& expectedEnvelope) {

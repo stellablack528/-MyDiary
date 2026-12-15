@@ -19,6 +19,7 @@ set(SOURCES
   src/database/Database.cpp
   src/database/Database.h
   src/models/DiaryEntry.h
+  src/models/CapsuleReply.h
   src/network/ApiClient.cpp
   src/network/ApiClient.h
   src/network/CapsuleVault.cpp
@@ -28,6 +29,10 @@ set(SOURCES
   src/network/SyncWorker.cpp
   src/network/SyncWorker.h
   src/platform/FormFactor.h
+  src/views/CapsuleReplyDialog.cpp
+  src/views/CapsuleReplyDialog.h
+  src/views/TimeEchoPoster.cpp
+  src/views/TimeEchoPoster.h
   src/views/CalendarView.cpp
   src/views/CalendarView.h
   src/views/EditorDialog.cpp
@@ -55,6 +60,11 @@ set(SOURCES
 )
 
 qt_add_executable(soulharbor ${SOURCES})
+if(NOT ANDROID)
+  target_sources(soulharbor PRIVATE
+    src/companion/CompanionWindow.cpp
+    src/companion/CompanionWindow.h)
+endif()
 if(WIN32)
   set_target_properties(soulharbor PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()

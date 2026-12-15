@@ -2,6 +2,7 @@
 #include <QMainWindow>
 #include <QSet>
 #include <QVector>
+#include <memory>
 #include "models/DiaryEntry.h"
 
 class QComboBox;
@@ -21,11 +22,13 @@ class CalendarView;
 class HeroBanner;
 class ScrapbookView;
 class ExchangePage;
+class CompanionWindow;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
   explicit MainWindow(QWidget* parent = nullptr);
+  ~MainWindow() override;
   void runScreenshots(const QString& dir);
 
 protected:
@@ -75,6 +78,10 @@ private:
   QLineEdit* m_search = nullptr;
   QAbstractButton* m_capsuleNav = nullptr;
   ExchangePage* m_exchangePage = nullptr;
+#ifndef Q_OS_ANDROID
+  std::unique_ptr<CompanionWindow> m_companion;
+  void showCompanion();
+#endif
   QComboBox* m_themePicker = nullptr;
   QVariantAnimation* m_pageAnim = nullptr;
   QWidget* m_animatingPage = nullptr;

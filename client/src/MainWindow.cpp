@@ -1,10 +1,14 @@
 #include "MainWindow.h"
+#ifndef Q_OS_ANDROID
+#include "companion/CompanionWindow.h"
+#endif
 #include "Theme.h"
 #include "database/Database.h"
 #include "network/ApiClient.h"
 #include "network/CapsuleVault.h"
 #include "platform/FormFactor.h"
 #include "views/CalendarView.h"
+#include "views/CapsuleReplyDialog.h"
 #include "views/EditorDialog.h"
 #include "views/EnvelopeWidget.h"
 #include "views/ExchangePage.h"
@@ -180,6 +184,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   refreshEntries();
 }
 
+MainWindow::~MainWindow() = default;
+
 void MainWindow::buildSidebar() {
   m_sidebar = new QFrame;
   if (FormFactor::compact()) {
@@ -248,6 +254,15 @@ void MainWindow::buildSidebar() {
   connect(m_navGroup, &QButtonGroup::idClicked, this, &MainWindow::switchPage);
 
   v->addStretch();
+#ifndef Q_OS_ANDROID
+  auto* companion = new QPushButton(QStringLiteral("姜饼人桌面挂件"));
+  companion->setObjectName(QStringLiteral("openCompanion"));
+  companion->setProperty("role", "secondary");
+  companion->setToolTip(QStringLiteral("点击姜饼人随手记，右键开始专注。"));
+  connect(companion, &QPushButton::clicked, this, &MainWindow::showCompanion);
+  v->addWidget(companion);
+  v->addSpacing(8);
+#endif
 
   auto* localRow = new QHBoxLayout;
   localRow->setSpacing(5);
@@ -258,6 +273,27 @@ void MainWindow::buildSidebar() {
   localRow->addWidget(note, 1);
   v->addLayout(localRow);
 }
+
+#ifndef Q_OS_ANDROID
+void MainWindow::showCompanion() {
+  if (!m_companion) {
+    m_companion = std::make_unique<CompanionWindow>();
+    connect(m_companion.get(), &CompanionWindow::restoreRequested, this, [this] {
+      // Keep one visible top-level window throughout the transition.
+      show();
+      m_companion->hide();
+      raise();
+      activateWindow();
+    });
+    connect(m_companion.get(), &CompanionWindow::moodRecorded, this, &MainWindow::refreshEntries);
+    connect(m_companion.get(), &CompanionWindow::focusFinished, this, [this] {
+      if (isVisible()) notify(QStringLiteral("专注结束，姜饼人准备了热可可。"));
+    });
+  }
+  m_companion->showOn(screen());
+  hide();
+}
+#endif
 
 void MainWindow::buildJournalPage() {
   const bool compact = FormFactor::compact();
@@ -921,6 +957,24 @@ void MainWindow::presentReader(const DiaryEntry& e) {
       ? (e.mood.isEmpty() ? QString() : QStringLiteral("这一天留下了「%1」的心情。").arg(Theme::moodLabel(e.mood)))
       : e.body);
     v->addWidget(body, 1);
+    if (e.isCapsule()) {
+      CapsuleReply storedReply;
+      Database::instance().getCapsuleReply(e.id, storedReply);
+      auto* reply = new QPushButton;
+      reply->setObjectName(QStringLiteral("openCapsuleReply"));
+      reply->setProperty("role", "primary");
+      const auto updateReplyLabel = [reply](bool exists) {
+        reply->setText(exists ? QStringLiteral("查看时光回响") : QStringLiteral("给过去的自己回信"));
+      };
+      updateReplyLabel(storedReply.revision > 0);
+      v->addWidget(reply, 0, Qt::AlignLeft);
+      connect(reply, &QPushButton::clicked, &dlg, [&dlg, &e, updateReplyLabel] {
+        CapsuleReplyDialog conversation(e, &dlg);
+        conversation.exec();
+        CapsuleReply saved;
+        if (Database::instance().getCapsuleReply(e.id, saved)) updateReplyLabel(saved.revision > 0);
+      });
+    }
 
     auto* del = new QPushButton(QStringLiteral("删除"));
     del->setProperty("role", "danger");

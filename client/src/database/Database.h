@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QtGlobal>
 #include "../models/DiaryEntry.h"
+#include "../models/CapsuleReply.h"
 
 class Database {
 public:
@@ -17,7 +18,7 @@ public:
   bool migrate();
   QString lastError() const { return m_lastError; }
 
-  QString today() const { return m_today; }
+  QString today();
 
   QVector<DiaryEntry> listEntries();
   QVector<DiaryEntry> search(const QString& query);
@@ -28,6 +29,8 @@ public:
   bool updateScrapbook(const QString& id, const QString& json);
   bool saveScrapbookForDate(const QString& date, const QString& json);
   bool deleteEntry(const QString& id, int revision);
+  bool getCapsuleReply(const QString& capsuleId, CapsuleReply& reply);
+  bool saveCapsuleReply(const QString& capsuleId, CapsuleReply& reply);
   bool openCapsule(const QString& id, const QDateTime& verifiedUtc, const QString& expectedEnvelope = {});
 
 private:

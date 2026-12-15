@@ -38,8 +38,8 @@ QIcon emojiIcon(const QString& emoji) {
 }
 } // namespace
 
-MoodPicker::MoodPicker(QWidget* parent) : QWidget(parent) {
-  const bool compact = FormFactor::compact();
+MoodPicker::MoodPicker(QWidget* parent, bool narrow) : QWidget(parent) {
+  const bool compact = narrow || FormFactor::compact();
   auto* column = new QVBoxLayout(this);
   column->setContentsMargins(0, 0, 0, 0);
   column->setSpacing(6);

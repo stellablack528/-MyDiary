@@ -8,7 +8,7 @@ class QButtonGroup;
 
 class MoodPicker : public QWidget {
 public:
-  explicit MoodPicker(QWidget* parent = nullptr);
+  explicit MoodPicker(QWidget* parent = nullptr, bool narrow = false);
   static QString displayEmoji(const QString& emoji, const QString& legacyKey);
   static QFont emojiFont(int size);
   static bool acceptsEmoji(const QString& input);
