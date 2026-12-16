@@ -3,6 +3,7 @@
 #include "companion/CompanionWindow.h"
 #endif
 #include "Theme.h"
+#include "audio/Soundscape.h"
 #include "database/Database.h"
 #include "network/ApiClient.h"
 #include "network/CapsuleVault.h"
@@ -16,7 +17,9 @@
 #include "views/EntryCardDelegate.h"
 #include "views/JournalPaper.h"
 #include "views/MoodPicker.h"
+#include "views/MoodHistoryDialog.h"
 #include "views/ScrapbookView.h"
+#include "views/SoundscapeDialog.h"
 #include "views/AssetLibrary.h"
 #include <QAbstractAnimation>
 #include <QAction>
@@ -147,6 +150,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   mh->addLayout(titles);
   mh->addStretch();
   mh->setSpacing(10);
+  auto* sound = new QPushButton(QStringLiteral("声音"));
+  sound->setObjectName(QStringLiteral("openSoundscape"));
+  sound->setProperty("role", "secondary");
+  connect(sound, &QPushButton::clicked, this, [this] { SoundscapeDialog(this).exec(); });
+  mh->addWidget(sound, 0, Qt::AlignVCenter);
   m_themePicker = new QComboBox;
   m_themePicker->setAccessibleName(QStringLiteral("配色主题"));
   m_themePicker->setMinimumWidth(compact ? 108 : 132);
@@ -179,10 +187,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     root->addWidget(content, 1);
   }
   setCentralWidget(central);
+  Soundscape::instance();
 
   updateThemeIcons();
   switchPage(0);
   refreshEntries();
+  auto* reportClock = new QTimer(this);
+  connect(reportClock, &QTimer::timeout, this, [this] {
+    const QDate today = QDate::fromString(Database::instance().today(), Qt::ISODate);
+    if (today != m_reportDate) refreshEntries();
+  });
+  reportClock->start(60 * 1000);
 }
 
 MainWindow::~MainWindow() = default;
@@ -330,6 +345,19 @@ void MainWindow::buildJournalPage() {
   m_entriesHeading = heading(QStringLiteral("日记记录"));
   entriesTop->addWidget(m_entriesHeading);
   entriesTop->addStretch();
+  auto* history = new QPushButton(QStringLiteral("情绪光谱"));
+  history->setObjectName(QStringLiteral("openMoodHistory"));
+  history->setProperty("role", "secondary");
+  connect(history, &QPushButton::clicked, this, [this] {
+    const auto today = QDate::fromString(Database::instance().today(), Qt::ISODate);
+    refreshMoodReports(today);
+    if (!m_reportDate.isValid()) {
+      notify(QStringLiteral("暂时无法读取本机的心情记录。"));
+      return;
+    }
+    MoodHistoryDialog(m_moodHistory, today, this).exec();
+  });
+  entriesTop->addWidget(history);
   if (compact) {
     auto* calendar = new QPushButton(QStringLiteral("日历"));
     calendar->setObjectName(QStringLiteral("openMobileCalendar"));
@@ -791,6 +819,11 @@ void MainWindow::refreshEntries() {
   updateCalendarMarks();
   rebuildJournalList();
   rebuildCapsuleList();
+  refreshMoodReports(today);
+}
+
+void MainWindow::refreshMoodReports(const QDate& today) {
+  if (Database::instance().refreshMoodHistory(today, m_moodHistory)) m_reportDate = today;
 }
 
 void MainWindow::updateCalendarMarks() {
@@ -895,6 +928,7 @@ void MainWindow::writeEntry(const QString& date, bool capsule) {
   notify(e.unlockOn.isEmpty() ? QStringLiteral("日记已保存") : QStringLiteral("信件已封存"));
   refreshEntries();
   if (!e.unlockOn.isEmpty()) {
+    Soundscape::instance().play(Soundscape::WaxSeal);
     switchPage(1);
     playStampAnimation();
   }

@@ -1,4 +1,5 @@
 #include "MoodPicker.h"
+#include "../models/DiaryEntry.h"
 #include "../platform/FormFactor.h"
 
 #include <QButtonGroup>
@@ -85,13 +86,7 @@ MoodPicker::MoodPicker(QWidget* parent, bool narrow) : QWidget(parent) {
 }
 
 QString MoodPicker::displayEmoji(const QString& emoji, const QString& legacyKey) {
-  if (!emoji.isEmpty()) return emoji;
-  if (legacyKey == QStringLiteral("calm")) return QStringLiteral("🌿");
-  if (legacyKey == QStringLiteral("sad")) return QStringLiteral("😔");
-  if (legacyKey == QStringLiteral("heavy")) return QStringLiteral("😞");
-  if (legacyKey == QStringLiteral("hopeful")) return QStringLiteral("✨");
-  if (legacyKey == QStringLiteral("healing")) return QStringLiteral("🫶");
-  return {};
+  return DiaryEntry::displayMood(emoji, legacyKey);
 }
 
 QFont MoodPicker::emojiFont(int size) {

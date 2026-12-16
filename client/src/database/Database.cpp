@@ -1,6 +1,7 @@
 #include "Database.h"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QJsonDocument>
 #include <QDir>
 #include <QFileInfo>
 #include <QSqlError>
@@ -35,6 +36,74 @@ void Database::refreshToday() {
 QString Database::today() {
   refreshToday();
   return m_today;
+}
+
+bool Database::refreshMoodHistory(const QDate& today, MoodHistory& history) {
+  if (!today.isValid()) return false;
+  QSqlQuery q(m_db);
+  if (!q.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+    m_lastError = q.lastError().text();
+    return false;
+  }
+  const auto rollback = [&] {
+    m_lastError = q.lastError().text();
+    QSqlQuery(m_db).exec(QStringLiteral("ROLLBACK"));
+    return false;
+  };
+  q.prepare(QStringLiteral(
+    "SELECT date, mood_emoji, mood, created_at FROM entries WHERE date <= ? AND NOT ("
+    " title = ? AND trim(body) = '' AND trim(mood) = '' AND trim(mood_emoji) = ''"
+    " AND length(COALESCE(scrapbook_json, '')) > 0 AND length(COALESCE(unlock_on, '')) = 0)"
+    " ORDER BY julianday(created_at) DESC, id DESC"));
+  q.addBindValue(today.toString(Qt::ISODate));
+  q.addBindValue(QStringLiteral("手账"));
+  if (!q.exec()) return rollback();
+  MoodHistory fresh;
+  while (q.next()) {
+    QDateTime stamp = QDateTime::fromString(q.value(3).toString(), Qt::ISODate);
+    if (stamp.isValid() && stamp.timeSpec() == Qt::LocalTime)
+      stamp = QDateTime(stamp.date(), stamp.time(), QTimeZone(0));
+    fresh.add(QDate::fromString(q.value(0).toString(), Qt::ISODate),
+              q.value(1).toString(), q.value(2).toString(), stamp);
+  }
+  if (q.lastError().isValid()) return rollback();
+  q.finish();
+
+  const QDate current(today.year(), today.month(), 1);
+  QDate first = current.addMonths(-1);
+  const auto months = fresh.months();
+  if (!months.isEmpty()) first = qMin(first, months.constFirst());
+  if (!q.exec(QStringLiteral("SELECT MIN(month) FROM mood_month_reports")) || !q.next()) return rollback();
+  const QDate archived = QDate::fromString(q.value(0).toString() + QStringLiteral("-01"), Qt::ISODate);
+  if (archived.isValid()) first = qMin(first, archived);
+  q.finish();
+  fresh.setReportStart(first);
+
+  q.prepare(QStringLiteral(
+    "INSERT INTO mood_month_reports(month, summary) VALUES (?, ?)"
+    " ON CONFLICT(month) DO UPDATE SET summary = excluded.summary WHERE summary <> excluded.summary"));
+  for (QDate month = first; month < current; month = month.addMonths(1)) {
+    q.bindValue(0, month.toString(QStringLiteral("yyyy-MM")));
+    q.bindValue(1, QString::fromUtf8(QJsonDocument(fresh.summarize(month).toJson()).toJson(QJsonDocument::Compact)));
+    if (!q.exec()) return rollback();
+  }
+  if (!q.exec(QStringLiteral("COMMIT"))) return rollback();
+  history = std::move(fresh);
+  return true;
+}
+
+std::optional<MoodMonth> Database::moodReport(const QDate& month) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT summary FROM mood_month_reports WHERE month = ?"));
+  q.addBindValue(month.toString(QStringLiteral("yyyy-MM")));
+  if (!q.exec()) {
+    m_lastError = q.lastError().text();
+    return std::nullopt;
+  }
+  if (!q.next()) return std::nullopt;
+  const auto json = QJsonDocument::fromJson(q.value(0).toString().toUtf8());
+  if (!json.isObject()) return std::nullopt;
+  return MoodMonth::fromJson(json.object());
 }
 
 static QString nowIso() {
@@ -135,6 +204,9 @@ bool Database::migrate() {
       !q.exec(QStringLiteral(
         "CREATE TRIGGER IF NOT EXISTS delete_capsule_reply AFTER DELETE ON entries"
         " BEGIN DELETE FROM capsule_replies WHERE capsule_id = OLD.id; END")) ||
+      !q.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS mood_month_reports ("
+        " month TEXT PRIMARY KEY, summary TEXT NOT NULL)")) ||
       !q.exec(QStringLiteral("COMMIT"))) return rollback();
   return true;
 }

@@ -4,6 +4,7 @@
 #include <QVector>
 #include <memory>
 #include "models/DiaryEntry.h"
+#include "models/MoodHistory.h"
 
 class QComboBox;
 class QAbstractButton;
@@ -52,6 +53,8 @@ private slots:
 private:
   QVector<DiaryEntry> m_entries;
   QVector<DiaryEntry> m_viewEntries;
+  MoodHistory m_moodHistory;
+  QDate m_reportDate;
   QString m_selectedDate;
   QString m_query;
   int m_page = 0;
@@ -99,6 +102,7 @@ private:
   void rebuildJournalList();
   void rebuildCapsuleList();
   void updateCalendarMarks();
+  void refreshMoodReports(const QDate& today);
   void createEntryItem(QListWidget* list, const DiaryEntry& e, bool capsule);
   void resetJournalFilter();
   void writeEntry(const QString& date, bool capsule);

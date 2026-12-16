@@ -1,4 +1,5 @@
 #include "ExchangePage.h"
+#include "../audio/Soundscape.h"
 #include "../Theme.h"
 #include "../platform/FormFactor.h"
 
@@ -881,8 +882,12 @@ void ExchangePage::send(bool note) {
     setFeedback(QStringLiteral("无法写入本地发件箱，正文仍在编辑框里。"));
     return;
   }
-  if (note) m_note->clear();
-  else m_entry->clear();
+  if (note) {
+    m_note->clear();
+    Soundscape::instance().play(Soundscape::StickyPaper);
+  } else {
+    m_entry->clear();
+  }
   setFeedback(QStringLiteral("已存入发件箱，将自动投递。"));
   auto* bar = m_letters->verticalScrollBar();
   QTimer::singleShot(0, this, [bar] { bar->setValue(bar->maximum()); });

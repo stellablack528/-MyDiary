@@ -7,19 +7,23 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Sql Network WebSockets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Sql Network WebSockets Multimedia)
 if(ANDROID AND Qt6_VERSION VERSION_GREATER_EQUAL "6.6")
   qt_policy(SET QTP0002 NEW)
 endif()
 
 set(SOURCES
   src/main.cpp
+  src/audio/Soundscape.cpp
+  src/audio/Soundscape.h
   src/Theme.cpp
   src/Theme.h
   src/database/Database.cpp
   src/database/Database.h
   src/models/DiaryEntry.h
   src/models/CapsuleReply.h
+  src/models/MoodHistory.cpp
+  src/models/MoodHistory.h
   src/network/ApiClient.cpp
   src/network/ApiClient.h
   src/network/CapsuleVault.cpp
@@ -39,6 +43,10 @@ set(SOURCES
   src/views/EditorDialog.h
   src/views/MoodPicker.cpp
   src/views/MoodPicker.h
+  src/views/MoodHistoryDialog.cpp
+  src/views/MoodHistoryDialog.h
+  src/views/SoundscapeDialog.cpp
+  src/views/SoundscapeDialog.h
   src/views/JournalPaper.cpp
   src/views/JournalPaper.h
   src/views/EnvelopeWidget.cpp
@@ -80,9 +88,12 @@ endif()
 qt_add_resources(soulharbor diary_art PREFIX "/diary" BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets" FILES
   assets/botanical.jpg assets/ocean.jpg assets/gingerbread.jpg assets/chevron.png assets/check.png
   assets/soulharbor.ico)
+qt_add_resources(soulharbor soundscape_audio PREFIX "/audio" BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets/audio" FILES
+  assets/audio/fireside.wav assets/audio/window-rain.wav assets/audio/cafe-pages.wav
+  assets/audio/wax-seal.wav assets/audio/sticky-paper.wav)
 
 target_include_directories(soulharbor PRIVATE ../shared)
-target_link_libraries(soulharbor PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network Qt6::WebSockets)
+target_link_libraries(soulharbor PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network Qt6::WebSockets Qt6::Multimedia)
 
 if(ANDROID)
   set_target_properties(soulharbor PROPERTIES
@@ -129,6 +140,7 @@ if(SOULHARBOR_BUILD_TESTS AND NOT ANDROID)
   add_executable(soulharbor-sync-test
     tests/test_sync.cpp
     src/database/Database.cpp
+    src/models/MoodHistory.cpp
     src/network/ApiClient.cpp
     src/network/ExchangeSocket.cpp
     src/network/SyncWorker.cpp
@@ -147,7 +159,14 @@ if(SOULHARBOR_BUILD_TESTS AND NOT ANDROID)
     src/views/PenStrokeItem.cpp
   )
   target_link_libraries(soulharbor-scrapbook-test PRIVATE Qt6::Widgets)
+  add_executable(soulharbor-mood-test
+    tests/test_mood_history.cpp
+    src/database/Database.cpp
+    src/models/MoodHistory.cpp
+  )
+  target_link_libraries(soulharbor-mood-test PRIVATE Qt6::Core Qt6::Sql)
   if(MSVC)
     target_compile_options(soulharbor-scrapbook-test PRIVATE /utf-8)
+    target_compile_options(soulharbor-mood-test PRIVATE /utf-8)
   endif()
 endif()

@@ -257,6 +257,14 @@ QTabWidget#scrapTools::pane { background: {{paper}}; border: 1px solid {{line}};
 QTabWidget#scrapTools QTabBar::tab { background: {{page}}; color: {{muted}}; min-width: 48px; padding: 8px 12px; border: 1px solid transparent; }
 QTabWidget#scrapTools QTabBar::tab:selected { background: {{paper}}; color: {{navInk}}; border-color: {{line}}; border-bottom-color: {{paper}}; border-top-left-radius: 8px; border-top-right-radius: 8px; }
 QTabWidget#scrapTools QTabBar::tab:hover:!selected { background: {{soft}}; }
+QTabWidget#moodHistoryTabs::pane { background: {{page}}; border: 1px solid {{line}}; border-radius: 9px; }
+QTabWidget#moodHistoryTabs QTabBar::tab {
+  color: {{muted}}; background: {{paper}}; padding: 7px 12px; margin-right: 4px;
+  border: 1px solid {{line}}; border-top-left-radius: 8px; border-top-right-radius: 8px;
+}
+QTabWidget#moodHistoryTabs QTabBar::tab:selected { background: {{soft}}; color: {{navInk}}; }
+QWidget#moodYearPage, QWidget#moodReportPage, QWidget#moodYearSheet, QWidget#moodReportSheet { background: {{page}}; }
+QLabel[moodMetric="true"] { color: {{ink}}; font-size: 20px; font-weight: bold; }
 QWidget#exchangePage QPushButton { padding: 5px 8px; }
 QWidget#exchangePage QPushButton[role="primary"] { padding: 5px 10px; }
 QFrame#exchangeShelf { background: {{writingPaper}}; border: 1px solid {{line}}; border-radius: 8px; }
@@ -283,6 +291,11 @@ QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid {{focus}}; border-radius: 4px; background: {{paper}}; }
 QCheckBox::indicator:checked { background: {{accent}}; border-color: {{accent}}; image: url(:/diary/check.png); }
 QCheckBox::indicator:focus { border-color: {{accent}}; }
+QSlider#soundVolume::groove:horizontal { background: {{line}}; height: 5px; border-radius: 2px; }
+QSlider#soundVolume::sub-page:horizontal { background: {{accent}}; border-radius: 2px; }
+QSlider#soundVolume::handle:horizontal {
+  background: {{paper}}; border: 1px solid {{accent}}; width: 12px; margin: -4px 0; border-radius: 6px;
+}
 QStatusBar { background: {{sidebar}}; color: {{muted}}; }
 QScrollBar:vertical { background: transparent; width: 9px; }
 QScrollBar:horizontal { background: transparent; height: 9px; }

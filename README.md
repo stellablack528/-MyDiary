@@ -7,6 +7,8 @@
 - 时间胶囊在客户端加密标题和正文，到期后向密钥服务申请拆封。拆封后可以回信，并导出《时光回响》双栏长图。
 - 桌面版提供姜饼人挂件、本机随手记和专注计时。
 - 手账工作台支持便签、贴纸、图片、绘制、多步撤销与重做和 PNG 导出。
+- 内置三种可叠加的环境音，以及火漆与便利贴音效。
+- 年度情绪光谱和月度心灵小报在本机使用日记元数据生成。
 - 心灵交换屋支持好友邀请码、按心情匿名匹配、轮流投递日记、彩色便利贴和归档。WebSocket 提醒新信和书写状态，断网时可先把投递存入本地发件箱。
 
 ## 项目结构
@@ -17,6 +19,7 @@
 | `client/platform/android/` | Android 应用清单和启动图标 |
 | `client/src/platform/` | 桌面和移动端的布局选择 |
 | `client/src/companion/` | 姜饼人桌面窗口、随手记和专注计时 |
+| `client/src/audio/` | 环境音循环、音量和操作音效 |
 | `client/src/models/` | 日记数据模型 |
 | `client/src/database/` | 本地 SQLite 日记存储 |
 | `client/src/network/` | HTTP 请求、WebSocket、离线发件箱和胶囊密钥托管 |
@@ -34,7 +37,7 @@
 
 ## 构建桌面版
 
-需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6.5+ 的 Widgets、Sql、Network、WebSockets 和 QSQLITE 驱动。构建还需要 OpenSSL 1.1.1 或更新版开发库。配置时让 CMake 找到 Qt 和 OpenSSL。
+需要支持 C++20 的编译器、CMake 3.21 或更高版本，以及 Qt 6.5+ 的 Widgets、Sql、Network、WebSockets、Multimedia 和 QSQLITE 驱动。构建还需要 OpenSSL 1.1.1 或更新版开发库。配置时让 CMake 找到 Qt 和 OpenSSL。
 
 ```sh
 cmake -S client -B build -DCMAKE_BUILD_TYPE=Release
@@ -49,7 +52,7 @@ cmake --build build --config Release
 
 ## 构建 Android 测试版
 
-准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要带 Qt WebSockets 的 Android arm64-v8a kit。交换屋 HTTPS 和时间胶囊需要对应 ABI 的 OpenSSL 3 动态库及头文件，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
+准备同版本的 Qt 桌面和 Qt Android kit，以及与所用 Qt 版本匹配的 Android SDK、NDK 和 JDK。构建 ARM64 需要带 Qt WebSockets 和 Qt Multimedia 的 Android arm64-v8a kit。交换屋 HTTPS 和时间胶囊需要对应 ABI 的 OpenSSL 3 动态库及头文件，可使用 [Android OpenSSL](https://github.com/KDAB/android_openssl) 的 `ssl_3/` 目录。
 
 ```sh
 "$QT_ANDROID/bin/qt-cmake" -S client -B build-android -G Ninja \
@@ -72,6 +75,18 @@ APK 位于 `build-android/android-build/build/outputs/apk/`。应用包名为 `a
 ## 手账撤销与重做
 
 在手账工作台使用「撤销」和「重做」，桌面端也可使用 `Ctrl+Z` 和 `Ctrl+Y`。一次拖动结束后记为一步，选择多个元素一起拖动或删除时也记为一步。缩放、旋转、调整图层、插入元素、编辑便签、画笔与橡皮擦都可回退。画布在内存中保留最多 100 步。重新载入手账或切换日期会重新开始记录，「保存手账」会把当前画布写入日记库。
+
+## 烘焙屋声音
+
+顶部的「声音」可独立开启或叠加壁炉柴火、窗外细雨和咖啡馆翻书声。「暂停环境音」关闭当前三条音轨。音量和操作音效开关会保留，环境音每次启动时由用户开启。成功封存时间胶囊时播放火漆声，便利贴成功存入发件箱时播放摩擦声。音效默认关闭。Android 切到后台时暂停播放。
+
+五段音频都是项目内置的本地素材。可用 Python 3 和 NumPy 从 `scripts/generate-soundscape.py` 重新生成 WAV，无需下载声音文件。
+
+## 年度情绪光谱与月报
+
+从「我的日记 → 情绪光谱」打开。年度视图按月排出全年日期，支持闰年和切换年份。选择任意一天可看到当天的记录数和最后一次填写的心情。空白日、只有文字记录和自选 Emoji 使用不同色块。
+
+本机按 UTC+08:00 的月份生成报告，应用运行中跨月会自动生成，关机或离线跨月会在下次启动补齐。报告按日记所选的日期统计不同的记录日，以每天最后一次填写的心情统计最常出现的 Emoji，并保留并列结果。最晚写作时刻按实际写入的日期和本地钟表时间计算。当前月显示实时统计，以往月报保存于本地 SQLite。历史记录修改后会更新对应的报告。统计包含已封存信件的日期和心情元数据，纯手账页面不计入日记天数。
 
 ## 联机服务
 
@@ -154,6 +169,8 @@ cmake --build build --target soulharbor-sync-test
 ./build/soulharbor-sync-test server/build/soulharbor-server
 cmake --build build --target soulharbor-scrapbook-test
 QT_QPA_PLATFORM=offscreen ./build/soulharbor-scrapbook-test
+cmake --build build --target soulharbor-mood-test
+./build/soulharbor-mood-test
 ```
 
 ### 匿名匹配与投递压测

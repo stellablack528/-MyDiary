@@ -6,6 +6,8 @@
 #include <QtGlobal>
 #include "../models/DiaryEntry.h"
 #include "../models/CapsuleReply.h"
+#include "../models/MoodHistory.h"
+#include <optional>
 
 class Database {
 public:
@@ -19,6 +21,8 @@ public:
   QString lastError() const { return m_lastError; }
 
   QString today();
+  bool refreshMoodHistory(const QDate& today, MoodHistory& history);
+  std::optional<MoodMonth> moodReport(const QDate& month);
 
   QVector<DiaryEntry> listEntries();
   QVector<DiaryEntry> search(const QString& query);

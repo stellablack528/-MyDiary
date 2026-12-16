@@ -30,6 +30,16 @@ struct DiaryEntry {
   bool isEncryptedCapsule() const { return hasCapsuleEnvelope || !capsuleEnvelope.isEmpty(); }
   bool isCapsule() const { return !status.isEmpty(); }
 
+  static QString displayMood(const QString& emoji, const QString& legacyKey) {
+    if (!emoji.isEmpty()) return emoji;
+    if (legacyKey == QStringLiteral("calm")) return QStringLiteral("🌿");
+    if (legacyKey == QStringLiteral("sad")) return QStringLiteral("😔");
+    if (legacyKey == QStringLiteral("heavy")) return QStringLiteral("😞");
+    if (legacyKey == QStringLiteral("hopeful")) return QStringLiteral("✨");
+    if (legacyKey == QStringLiteral("healing")) return QStringLiteral("🫶");
+    return {};
+  }
+
   // 根据 today 计算状态/倒计时/预览
   static void derive(DiaryEntry& e, const QString& today) {
     e.status.clear();
