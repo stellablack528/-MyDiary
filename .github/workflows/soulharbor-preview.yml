@@ -1,0 +1,84 @@
+name: SoulHarbor v0.3.0-beta.1
+on:
+  push:
+    branches: [release/soulharbor-v0.3.0-beta.1]
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: fe8e546f4de235f05048aecb51adcc592de6074e
+  TAG: v0.3.0-beta.1
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fe8e546f4de235f05048aecb51adcc592de6074e
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: windows
+          arch: win64_msvc2022_64
+          modules: 'qtmultimedia qtwebsockets'
+          cache: true
+      - name: Build and test Windows
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S client -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DSOULHARBOR_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build/Release/soulharbor-mood-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          ./build/Release/soulharbor-scrapbook-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package portable app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package/SoulHarbor -Force | Out-Null
+          Copy-Item build/Release/soulharbor.exe package/SoulHarbor
+          Copy-Item LICENSE,README.md package/SoulHarbor
+          windeployqt --release --compiler-runtime package/SoulHarbor/soulharbor.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/libcrypto-3-x64.dll" package/SoulHarbor
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/libssl-3-x64.dll" package/SoulHarbor
+          if (-not (Test-Path package/SoulHarbor/sqldrivers/qsqlite.dll)) { throw 'Missing SQLite plugin' }
+          if (-not (Test-Path package/SoulHarbor/platforms/qwindows.dll)) { throw 'Missing Windows platform plugin' }
+          Compress-Archive -Path package/SoulHarbor -DestinationPath "SoulHarbor-$env:TAG-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: SoulHarbor-*-windows-x64.zip
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'NOTES'
+          此预览版供体验测试。下载 Windows x64 ZIP，解压后运行 soulharbor.exe。GitHub 自动附带源码压缩包。
+
+          - 壁炉、细雨和咖啡馆翻书声可独立开启或同时播放。火漆与便利贴音效默认关闭。
+          - 年度情绪光谱可查看每天的记录。月度心灵小报在本机生成，历史日记修改后会重新计算。
+          - 本次包含此前的多人交换、手账撤销重做、姜饼人挂件和时间胶囊回信。
+
+          Windows 构建通过了月报和手账历史测试。Android APK 仍待验证。
+          NOTES
+          sha256sum "dist/SoulHarbor-$TAG-windows-x64.zip" | sed 's@  dist/@  @' > dist/SHA256SUMS.txt
+          gh release create "$TAG" dist/* --target "$SOURCE_SHA" --title "SoulHarbor $TAG · 声音与月报" --notes-file release-notes.md --prerelease --draft
+          gh release edit "$TAG" --draft=false
